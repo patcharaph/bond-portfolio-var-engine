@@ -5,6 +5,7 @@ import argparse
 import numpy as np
 import pandas as pd
 
+from .attribution import position_risk, position_stress
 from .backtest import christoffersen, kupiec, mcneil_frey, rolling_backtest
 from .curve import RATINGS, TENORS, bootstrap, load_par_yields, load_spreads
 from .portfolio import load_portfolio, portfolio_cashflows, position_report
@@ -18,6 +19,10 @@ def main(argv=None):
     parser.add_argument("--yields", required=True, help="FRED par yield CSV")
     parser.add_argument("--spreads", help="FRED credit spread CSV, needed for rated bonds")
     parser.add_argument("--stress", help="stress scenario CSV, shocks in bp")
+    parser.add_argument(
+        "--by-position", nargs="?", const="filtered", choices=METHODS, metavar="METHOD",
+        help="show each position's share of the risk (default method: filtered)",
+    )
     parser.add_argument("--date", help="valuation date (default: latest curve)")
     parser.add_argument("--confidence", type=float, default=0.99)
     parser.add_argument("--horizon", type=int, default=1, help="VaR horizon in trading days")
@@ -86,11 +91,25 @@ def run(args):
             ]
     print(risk.to_string(float_format="{:,.0f}".format))
 
+    if args.by_position:
+        print(f"\nRisk by position, {args.by_position} method")
+        table = position_risk(
+            holdings, date, today, changes, args.by_position, args.confidence, args.horizon
+        )
+        print(table.to_string(float_format="{:,.0f}".format, na_rep=""))
+
     if args.stress:
-        stress = stress_test(flows, today, load_scenarios(args.stress))
+        scenarios = load_scenarios(args.stress)
+        stress = stress_test(flows, today, scenarios)
         print("\nStress tests")
         print(stress.to_string(formatters={"% of value": "{:,.2f}".format},
                                float_format="{:,.0f}".format))
+
+        if args.by_position:
+            print("\nStress P&L by position")
+            for kind, group in scenarios.groupby(level="type", sort=False):
+                table = position_stress(holdings, date, today, group)
+                print(f"\n{kind}\n" + table.to_string(float_format="{:,.0f}".format))
 
     if args.backtest:
         rows = {}

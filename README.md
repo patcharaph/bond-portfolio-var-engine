@@ -32,7 +32,7 @@ With corporate bonds (download the spreads first, see Inputs):
 ```
 bond-var --portfolio data/sample_corporate_portfolio.csv --yields data/treasury_par_yields.csv \
   --spreads data/ice_bofa_oas.csv --window 250 --backtest \
-  --stress data/stress_scenarios.csv
+  --stress data/stress_scenarios.csv --by-position
 ```
 
 Options: `--date`, `--confidence` (0.99), `--horizon` in trading days (1), `--window` (500).
@@ -84,6 +84,10 @@ published scenarios.
 - **Monte Carlo:** multivariate normal shocks with full revaluation.
 - **Stress tests:** full revaluation under each scenario's instant shocks, with the rate and
   spread parts also shown on their own.
+- **Risk by position:** `--by-position` splits VaR, ES and stress P&L across the holdings, using
+  filtered historical VaR unless another method is named. Contributions add up to the portfolio
+  total, and a negative one is a hedge. For simulated methods the VaR split rests on one or two
+  scenarios, so prefer the ES split when choosing what to reduce.
 - **Backtest:** rolling one-day VaR and ES. Kupiec tests the breach rate, Christoffersen tests
   breach independence, and McNeil-Frey tests whether losses on breach days exceed ES on average
   (one-sided, studentised bootstrap).

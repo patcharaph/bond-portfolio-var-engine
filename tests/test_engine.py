@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from bond_var.attribution import contributions, position_risk, position_stress
 from bond_var.backtest import christoffersen, kupiec, mcneil_frey, rolling_backtest
 from bond_var.cli import main
 from bond_var.curve import (
@@ -18,7 +19,7 @@ from bond_var.curve import (
 )
 from bond_var.portfolio import CashFlows, bond_cashflows, load_portfolio, portfolio_cashflows
 from bond_var.stress import SHOCK_COLUMNS, load_scenarios, stress_test
-from bond_var.var import estimate
+from bond_var.var import METHODS, estimate
 
 DATA = Path(__file__).parents[1] / "data"
 FLAT = np.full(len(TENORS), 0.04)
@@ -272,10 +273,52 @@ def test_filtered_handles_factors_that_never_move(mixed):
 def test_cli_report_with_spreads(capsys, spread_csv):
     main(["--portfolio", str(DATA / "sample_corporate_portfolio.csv"),
           "--yields", str(DATA / "treasury_par_yields.csv"), "--spreads", str(spread_csv),
-          "--stress", str(DATA / "stress_scenarios.csv")])
+          "--stress", str(DATA / "stress_scenarios.csv"), "--by-position"])
     out = capsys.readouterr().out
     assert all(word in out for word in ["Spread DV01", "VaR spreads only", "Corp BB 5Y",
-                                    "Fed 2026 rates and credit"])
+                                    "Fed 2026 rates and credit",
+                                    "VaR contribution", "Stress P&L by position"])
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_contributions_add_up_to_portfolio_risk(method, mixed):
+    flows, factors = mixed
+    holdings = load_portfolio(DATA / "sample_corporate_portfolio.csv")
+    holdings.loc[1, "face"] *= -1  # include a short
+    date, today = factors.index[-1], factors.iloc[-1].to_numpy()
+    changes = factors.diff().iloc[-250:].to_numpy()
+    table = position_risk(holdings, date, today, changes, method, 0.975, horizon=5)
+    pooled = portfolio_cashflows(holdings, date, with_spreads=True)
+    total = estimate(method, pooled, today, changes, 0.975, horizon=5)
+    assert table["VaR contribution"].iloc[:-1].sum() == pytest.approx(total.var)
+    assert table["ES contribution"].iloc[:-1].sum() == pytest.approx(total.es)
+
+
+def test_contributions_separate_a_hedge_from_the_risk_it_offsets():
+    # Losses only depend on the net position: +100 and -60 of the same zero-coupon bond.
+    long, short = (CashFlows(np.array([5.0]), np.array([a])) for a in (100.0, -60.0))
+    changes = np.outer(np.linspace(-1e-3, 1e-3, 101), np.ones(len(TENORS)))
+    for method in ("historical", "parametric"):
+        var, es = contributions(method, [long, short], FLAT, changes, 0.95)
+        assert var[1] == pytest.approx(-0.6 * var[0]) and es[1] == pytest.approx(-0.6 * es[0])
+
+
+def test_single_position_is_all_of_the_risk(zeros):
+    holdings = load_portfolio(DATA / "sample_portfolio.csv").iloc[:1]
+    row = position_risk(holdings, zeros.index[-1], zeros.iloc[-1].to_numpy(),
+                        zeros.diff().iloc[-250:].to_numpy(), "historical").iloc[0]
+    assert row["VaR contribution"] == pytest.approx(row["VaR alone"])
+    assert row["VaR without it"] == 0
+
+
+def test_position_stress_adds_up(mixed):
+    flows, factors = mixed
+    scenarios = load_scenarios(DATA / "stress_scenarios.csv")
+    holdings = load_portfolio(DATA / "sample_corporate_portfolio.csv")
+    table = position_stress(holdings, factors.index[-1], factors.iloc[-1], scenarios)
+    total = stress_test(flows, factors.iloc[-1], scenarios)["P&L"]
+    np.testing.assert_allclose(table.iloc[:-1].sum(), total)
+    assert (table.loc["Note 5Y", ["Fed 2026 credit"]] == 0).all()
 
 
 def test_stress_closed_form():

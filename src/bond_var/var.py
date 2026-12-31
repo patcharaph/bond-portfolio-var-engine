@@ -14,6 +14,7 @@ from scipy.stats import norm
 from .portfolio import BP, CashFlows
 
 METHODS = ("historical", "filtered", "parametric", "ewma", "monte_carlo")
+ANALYTIC = ("parametric", "ewma")  # the others revalue simulated scenarios
 EWMA_DECAY = 0.94  # RiskMetrics daily decay
 
 
@@ -42,6 +43,32 @@ def _rescale_to_current_volatility(changes):
     return changes * np.sqrt(ratio)
 
 
+def simulated_shocks(method, changes, n_sims, seed) -> np.ndarray:
+    """One-day factor moves (scenarios x factors) for the methods that revalue scenarios."""
+    if method == "historical":
+        return changes
+    if method == "filtered":
+        return _rescale_to_current_volatility(changes)
+    if method == "monte_carlo":
+        cov = covariance(method, changes)
+        rng = np.random.default_rng(seed)
+        return rng.multivariate_normal(np.zeros(len(cov)), cov, size=n_sims)
+    raise ValueError(f"unknown method {method!r}, expected one of {METHODS}")
+
+
+def covariance(method, changes) -> np.ndarray:
+    """Daily covariance with zero drift; EWMA weights recent days more."""
+    weights = np.ones(len(changes))
+    if method == "ewma":
+        weights = EWMA_DECAY ** np.arange(len(changes))[::-1]
+    return (changes.T * (weights / weights.sum())) @ changes
+
+
+def normal_risk(sigma, confidence) -> Risk:
+    z = norm.ppf(confidence)
+    return Risk(sigma * z, sigma * norm.pdf(z) / (1 - confidence))
+
+
 def estimate(
     method, flows: CashFlows, factors, changes, confidence=0.99, horizon=1, n_sims=10_000, seed=0
 ) -> Risk:
@@ -54,24 +81,8 @@ def estimate(
     if len(changes) < 2:
         raise ValueError("need at least two daily changes")
     scale = np.sqrt(horizon)
-    if method == "filtered":
-        changes = _rescale_to_current_volatility(changes)
-    if method in ("historical", "filtered"):
-        return _tail(flows.value(factors + scale * changes) - flows.value(factors), confidence)
-
-    # Daily drift is assumed to be zero. EWMA is parametric VaR with recent days weighted more.
-    weights = np.ones(len(changes))
-    if method == "ewma":
-        weights = EWMA_DECAY ** np.arange(len(changes))[::-1]
-    cov = (changes.T * (weights / weights.sum())) @ changes
-    if method in ("parametric", "ewma"):
+    if method in ANALYTIC:
         delta = flows.factor_dv01(factors) / BP
-        sigma = scale * np.sqrt(delta @ cov @ delta)
-        z = norm.ppf(confidence)
-        return Risk(float(sigma * z), float(sigma * norm.pdf(z) / (1 - confidence)))
-    if method == "monte_carlo":
-        shocks = np.random.default_rng(seed).multivariate_normal(
-            np.zeros(len(cov)), cov, size=n_sims
-        )
-        return _tail(flows.value(factors + scale * shocks) - flows.value(factors), confidence)
-    raise ValueError(f"unknown method {method!r}, expected one of {METHODS}")
+        return normal_risk(scale * np.sqrt(delta @ covariance(method, changes) @ delta), confidence)
+    shocks = simulated_shocks(method, changes, n_sims, seed)
+    return _tail(flows.value(factors + scale * shocks) - flows.value(factors), confidence)
