@@ -52,7 +52,9 @@ class CashFlows:
 def load_portfolio(path) -> pd.DataFrame:
     """CSV columns: name, coupon (percent), maturity, face (negative = short).
 
-    An optional rating column marks corporate bonds; blank means Treasury.
+    An optional rating column marks corporate bonds; blank means Treasury. An
+    optional issuer column links bonds that default together; blank means the
+    bond has its own issuer.
     """
     holdings = pd.read_csv(path, parse_dates=["maturity"])
     columns = ["name", "coupon", "maturity", "face"]
@@ -62,7 +64,8 @@ def load_portfolio(path) -> pd.DataFrame:
     if holdings.empty or holdings[columns].isna().any().any():
         raise ValueError("portfolio is empty or has blank values")
     ratings = holdings["rating"].fillna("") if "rating" in holdings else ""
-    holdings = holdings[columns].assign(rating=ratings)
+    issuers = holdings["issuer"].fillna(holdings["name"]) if "issuer" in holdings else holdings["name"]
+    holdings = holdings[columns].assign(rating=ratings, issuer=issuers)
     unknown = set(holdings["rating"]) - {"", *RATINGS}
     if unknown:
         raise ValueError(f"unknown ratings {sorted(unknown)}, expected {RATINGS} or blank")

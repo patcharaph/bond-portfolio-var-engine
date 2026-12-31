@@ -22,7 +22,7 @@ def _clean(value):
 
 def report_data(
     holdings, positions, date, factors, changes, dv01, risk, method, confidence, horizon,
-    scenarios=None, stress=None, backtests=None,
+    scenarios=None, stress=None, backtests=None, defaults=None,
 ) -> dict:
     """Everything the page shows. `risk` and `backtests` are keyed by method."""
     has_spreads = len(factors) > len(TENORS)
@@ -49,6 +49,7 @@ def report_data(
         "contributions": contributions,
         "stress": None,
         "backtest": None,
+        "defaults": None,
     }
     if stress is not None:
         by_position = position_stress(holdings, date, factors, scenarios)[:-1].to_numpy()
@@ -66,6 +67,11 @@ def report_data(
                 "stats": stats,
             }
             for name, (result, stats) in backtests.items()
+        }
+    if defaults is not None and len(defaults.positions):
+        data["defaults"] = {
+            "summary": defaults.summary,
+            "positions": defaults.positions.reset_index().to_dict("records"),
         }
     return _clean(data)
 

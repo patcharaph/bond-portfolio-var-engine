@@ -115,6 +115,19 @@ footer ul { padding-left: 18px; margin: 6px 0 0; }
     </div>
   </div>
 
+  <div id="default-block">
+    <div class="bar"><h2>Default losses over one year</h2></div>
+    <div class="tiles" id="default-tiles"></div>
+    <div class="grid">
+      <section class="card"><h3>Expected loss by position</h3>
+        <p class="sub">Average year: the chance of default times the loss if it happens.</p>
+        <div class="chart" id="default-expected"></div></section>
+      <section class="card"><h3>Loss if each bond defaulted</h3>
+        <p class="sub" id="default-sub"></p>
+        <div class="chart" id="default-each"></div></section>
+    </div>
+  </div>
+
   <div class="bar"><h2>Holdings and sensitivities</h2></div>
   <div class="grid">
     <section class="card"><h3>Key-rate DV01</h3>
@@ -128,7 +141,8 @@ footer ul { padding-left: 18px; margin: 6px 0 0; }
 
   <footer>What these figures leave out:
     <ul>
-      <li>Default, downgrade, liquidity and issuer-specific losses, which matter most for bonds rated BB and below.</li>
+      <li>VaR and stress tests exclude losses from default, which matter most for bonds rated BB and below.</li>
+      <li>Downgrade, liquidity and issuer-specific price moves are not covered anywhere.</li>
       <li>Carry and roll-down. Bonds are priced off a fitted curve, not market quotes.</li>
     </ul>
   </footer>
@@ -385,6 +399,27 @@ function drawStress() {
     ["Position", "P&L"], s.positions.map((v, i) => [D.holdings[i].name, full(v)]));
 }
 
+function drawDefaults() {
+  $("default-block").hidden = !D.defaults;
+  if (!D.defaults) return;
+  const s = D.defaults.summary, p = D.defaults.positions;
+  $("default-tiles").replaceChildren(
+    tile("Expected loss, average year", compact(s.expected), `${(s.any_default * 100).toFixed(1)}% chance of any default`),
+    tile("Expected loss, severe year", compact(s.severe), "At the Basel or edited severe rates"),
+    tile("1-in-100 year loss", compact(s.q99), "Simulated, average default rates"),
+    tile("1-in-1,000 year loss", compact(s.q999), "Simulated, average default rates"));
+  $("default-sub").textContent = `Assumes ${+(s.loss_rate * 100).toFixed(1)}% of face value is lost.`;
+  const head = ["Position", "Issuer", "Rating", "Default rate", "Loss if default", "Expected loss", "Severe year"];
+  const rows = p.map(x => [x.name, x.issuer, x.rating, num(2)(x.default_rate * 100) + "%", full(x.loss_if_default),
+    full(x.expected_loss), full(x.severe_loss)]);
+  const draw = (id, key) => bars($(id), p.map(x => ({name: x.name, values: [x[key]], tip: [
+    [full(x.expected_loss), "expected loss, average year"], [full(x.severe_loss), "expected loss, severe year"],
+    [full(x.loss_if_default), "loss if it defaults"], [num(2)(x.default_rate * 100) + "%", "yearly default rate, rated " + x.rating]]})),
+    [{color: () => "var(--s1)"}], head, rows);
+  draw("default-expected", "expected_loss");
+  draw("default-each", "loss_if_default");
+}
+
 function drawHoldings() {
   const one = (id, data) => bars($(id), data.map(([name, v]) => ({name, values: [v], tip: [[full(v), "per bp"]]})),
     [{color: () => "var(--s1)"}], [id === "krd" ? "Tenor" : "Rating", "DV01"], data.map(([name, v]) => [name, full(v)]));
@@ -407,7 +442,7 @@ if (D.stress) {
 }
 $("method").addEventListener("change", drawDaily);
 $("scenario").addEventListener("change", drawStress);
-const drawAll = () => { drawDaily(); drawStress(); drawHoldings(); };
+const drawAll = () => { drawDaily(); drawStress(); drawDefaults(); drawHoldings(); };
 let width = innerWidth, timer;
 addEventListener("resize", () => { if (innerWidth === width) return; width = innerWidth;
   clearTimeout(timer); timer = setTimeout(drawAll, 100); });

@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import norm
 
 from bond_var.attribution import contributions, position_risk, position_stress
 from bond_var import update
@@ -20,6 +21,7 @@ from bond_var.curve import (
     load_par_yields,
     load_spreads,
 )
+from bond_var.default import asset_correlation, default_risk, load_default_rates, simulate_losses
 from bond_var.portfolio import CashFlows, bond_cashflows, load_portfolio, portfolio_cashflows
 from bond_var.stress import SHOCK_COLUMNS, load_scenarios, stress_test
 from bond_var.var import METHODS, estimate
@@ -277,11 +279,13 @@ def test_filtered_handles_factors_that_never_move(mixed):
 def test_cli_report_with_spreads(capsys, spread_csv):
     main(["--portfolio", str(DATA / "sample_corporate_portfolio.csv"),
           "--yields", str(DATA / "treasury_par_yields.csv"), "--spreads", str(spread_csv),
-          "--stress", str(DATA / "stress_scenarios.csv"), "--by-position"])
+          "--stress", str(DATA / "stress_scenarios.csv"), "--by-position",
+          "--default-rates", str(DATA / "default_rates.csv")])
     out = capsys.readouterr().out
     assert all(word in out for word in ["Spread DV01", "VaR spreads only", "Corp BB 5Y",
                                     "Fed 2026 rates and credit",
-                                    "VaR contribution", "Stress P&L by position"])
+                                    "VaR contribution", "Stress P&L by position",
+                                    "Simulated loss at 99.9%"])
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -323,6 +327,58 @@ def test_position_stress_adds_up(mixed):
     total = stress_test(flows, factors.iloc[-1], scenarios)["P&L"]
     np.testing.assert_allclose(table.iloc[:-1].sum(), total)
     assert (table.loc["Note 5Y", ["Fed 2026 credit"]] == 0).all()
+
+
+def test_default_loss_arithmetic():
+    rates = load_default_rates(DATA / "default_rates.csv")
+    # The average rates are the EU 3-year benchmarks spread evenly over three years.
+    three_year = 1 - (1 - rates["average"]) ** 3
+    np.testing.assert_allclose(three_year[RATINGS], [.001, .001, .0025, .01, .075, .2, .34], atol=2e-5)
+    holdings = pd.DataFrame({
+        "name": ["UST", "BB", "B half year"], "issuer": ["UST", "BB", "B half year"],
+        "rating": ["", "BB", "B"], "face": [100.0, 100.0, 200.0],
+        "maturity": pd.to_datetime(["2030-01-01", "2030-01-01", "2026-07-02"]),
+    })
+    risk = default_risk(holdings, [101.0, 90.0, 210.0], "2026-01-01", rates, loss_rate=0.7)
+    assert list(risk.positions.index) == ["BB", "B half year"]
+    np.testing.assert_allclose(risk.positions["loss_if_default"], [60, 150])
+    half = 182 / 365.25
+    np.testing.assert_allclose(risk.positions["severe_loss"], [0.15 * 60, (1 - 0.7**half) * 150])
+    assert risk.summary["largest_issuer"] == "B half year"
+
+
+def test_simulated_defaults_match_the_exact_joint_probability():
+    p = np.array([0.05, 0.10])
+    rho = asset_correlation(p)
+    market = np.linspace(-8, 8, 4001)
+    given = norm.cdf((norm.ppf(p) - np.sqrt(rho) * market[:, None]) / np.sqrt(1 - rho))
+    both = (given.prod(axis=1) * norm.pdf(market)).sum() * (market[1] - market[0])
+    losses = simulate_losses(p, [1.0, 2.0], ["x", "y"])
+    assert losses.mean() == pytest.approx(0.25, rel=0.03)
+    assert (losses == 3).mean() == pytest.approx(both, rel=0.05)
+    assert both > 1.5 * p.prod()  # defaults cluster
+    same_issuer = simulate_losses([0.05, 0.05], [1.0, 2.0], ["x", "x"])
+    assert set(same_issuer) == {0.0, 3.0}
+    assert asset_correlation([1e-9, 0.9]) == pytest.approx([0.24, 0.12])
+
+
+def test_default_risk_without_rated_bonds_and_bad_inputs(tmp_path):
+    rates = load_default_rates(DATA / "default_rates.csv")
+    holdings = load_portfolio(DATA / "sample_portfolio.csv")
+    risk = default_risk(holdings, holdings["face"], "2026-12-29", rates)
+    assert risk.positions.empty and risk.summary["q999"] == risk.summary["expected"] == 0
+    with pytest.raises(ValueError, match="loss rate"):
+        default_risk(holdings, holdings["face"], "2026-12-29", rates, loss_rate=60)
+    (tmp_path / "r.csv").write_text("rating,average_pct,severe_pct\nAAA,0.1,1\n")
+    with pytest.raises(ValueError, match="exactly one row"):
+        load_default_rates(tmp_path / "r.csv")
+
+
+def test_blank_issuers_fall_back_to_the_bond_name(tmp_path):
+    (tmp_path / "p.csv").write_text(
+        "name,coupon,maturity,face,rating,issuer\nX 5Y,5,2031-01-15,100,BBB,X Corp\n"
+        "X 9Y,5,2035-01-15,100,BBB,X Corp\nY,5,2031-01-15,100,A,\n")
+    assert list(load_portfolio(tmp_path / "p.csv")["issuer"]) == ["X Corp", "X Corp", "Y"]
 
 
 def _fred(rows, series=FRED_SPREADS):

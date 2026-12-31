@@ -9,6 +9,7 @@ import pandas as pd
 from .attribution import position_risk, position_stress
 from .backtest import christoffersen, kupiec, mcneil_frey, rolling_backtest
 from .curve import RATINGS, TENORS, bootstrap, load_par_yields, load_spreads
+from .default import LOSS_RATE, default_risk, load_default_rates
 from .portfolio import load_portfolio, portfolio_cashflows, position_report
 from .report import report_data, write_report
 from .stress import load_scenarios, stress_test
@@ -28,6 +29,9 @@ def main(argv=None):
     parser.add_argument("--yields", required=True, help="FRED par yield CSV")
     parser.add_argument("--spreads", help="FRED credit spread CSV, needed for rated bonds")
     parser.add_argument("--stress", help="stress scenario CSV, shocks in bp")
+    parser.add_argument("--default-rates", help="default rate CSV, adds one-year default losses")
+    parser.add_argument("--loss-rate", type=float, default=LOSS_RATE,
+                        help="share of face lost when a bond defaults (default: 0.6)")
     parser.add_argument(
         "--by-position", nargs="?", const="filtered", choices=METHODS, metavar="METHOD",
         help="show each position's share of the risk (default method: filtered)",
@@ -54,6 +58,26 @@ def print_with_total(values, labels):
     series = pd.Series(values, index=labels)
     series["Total"] = series.sum()
     print(series.to_string(float_format="{:,.0f}".format))
+
+
+def print_defaults(risk):
+    print("\nOne-year default losses (not part of VaR)")
+    if risk.positions.empty:
+        print("No rated bonds. Treasuries are treated as free of default risk.")
+        return
+    s = risk.summary
+    for label, value in (
+        ("Expected loss, average year", f"{s['expected']:,.0f}"),
+        ("Expected loss, severe year", f"{s['severe']:,.0f}"),
+        ("Simulated loss at 99%", f"{s['q99']:,.0f}"),
+        ("Simulated loss at 99.9%", f"{s['q999']:,.0f}"),
+        ("Chance of any default", f"{s['any_default']:.1%}"),
+        (f"Largest single issuer ({s['largest_issuer']})", f"{s['largest']:,.0f}"),
+    ):
+        print(f"{label:45s}{value:>12s}")
+    table = risk.positions.assign(default_rate=risk.positions["default_rate"] * 100)
+    print("\n" + table.rename(columns={"default_rate": "default_%"}).to_string(
+        float_format="{:,.0f}".format, formatters={"default_%": "{:.2f}".format}))
 
 
 def run(args):
@@ -122,6 +146,14 @@ def run(args):
                 table = position_stress(holdings, date, today, group)
                 print(f"\n{kind}\n" + table.to_string(float_format="{:,.0f}".format))
 
+    defaults = None
+    if args.default_rates:
+        defaults = default_risk(
+            holdings, positions["market_value"], date, load_default_rates(args.default_rates),
+            args.loss_rate,
+        )
+        print_defaults(defaults)
+
     if args.backtest or args.html:
         backtests = {}
         for method in METHODS:
@@ -147,7 +179,7 @@ def run(args):
         data = report_data(
             holdings, positions, date, today, changes, dv01, by_method,
             args.by_position or "filtered", args.confidence, args.horizon,
-            scenarios, stress, backtests,
+            scenarios, stress, backtests, defaults,
         )
         write_report(data, args.html)
         print(f"\nReport written to {args.html}")

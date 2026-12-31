@@ -3,7 +3,7 @@
 [![Tests](https://github.com/patcharaph/bond-portfolio-var-engine/actions/workflows/tests.yml/badge.svg)](https://github.com/patcharaph/bond-portfolio-var-engine/actions/workflows/tests.yml)
 
 Value at Risk and expected shortfall for bond portfolios, covering interest rate and credit
-spread risk, with stress tests. An independent educational project, not a production risk model. It has two separate parts:
+spread risk, with stress tests and one-year default losses. An independent educational project, not a production risk model. It has two separate parts:
 
 | | Python engine (`src/bond_var`) | Web lab (`index.html`) |
 |---|---|---|
@@ -12,6 +12,7 @@ spread risk, with stress tests. An independent educational project, not a produc
 | Bonds | US Treasuries and rated corporates, semiannual coupons, any maturity | Annual coupons, 1Y/2Y/3Y, valued on a coupon date |
 | VaR methods | Historical, filtered historical, parametric, EWMA, Monte Carlo | Historical: full repricing and key-rate DV01 |
 | Stress tests | Rates, credit and combined scenarios | None |
+| Default losses | One-year expected and simulated losses | None |
 | Backtest | Kupiec, Christoffersen and McNeil-Frey | None |
 
 Their results are not directly comparable: the data, compounding, and quantile and ES
@@ -32,7 +33,8 @@ With corporate bonds (run `bond-var update` first to download the spreads):
 ```
 bond-var --portfolio data/sample_corporate_portfolio.csv --yields data/treasury_par_yields.csv \
   --spreads data/ice_bofa_oas.csv --window 250 --backtest \
-  --stress data/stress_scenarios.csv --by-position
+  --stress data/stress_scenarios.csv --by-position \
+  --default-rates data/default_rates.csv
 ```
 
 Add `--html reports/report.html` to any of these for a charted report in a single file that works
@@ -45,7 +47,8 @@ Options: `--date`, `--confidence` (0.99), `--horizon` in trading days (1), `--wi
 
 **Portfolio** CSV: `name,coupon,maturity,face`, with the coupon in percent. A negative face is
 a short position. An optional `rating` column (AAA, AA, A, BBB, BB, B, CCC) marks corporate
-bonds; blank means Treasury. Both sample portfolios are made up for illustration.
+bonds; blank means Treasury. An optional `issuer` column links bonds of one company, which then
+default together. Both sample portfolios are made up for illustration.
 
 **Market data** is refreshed with one command, with no API key:
 
@@ -73,6 +76,17 @@ come from the Federal Reserve's final 2026 severely adverse
 shock is used for CCC). The half-size, parallel, steeper and flatter rows are simple choices, not
 published scenarios.
 
+**Default rates** CSV, optional: `data/default_rates.csv` has one-year default rates by rating, in
+percent, and can be edited.
+
+- `average_pct` is the long-run three-year benchmark in Annex I of
+  [EU Regulation 2016/1799](https://www.legislation.gov.uk/eur/2016/1799/annexes) (Open Government
+  Licence), converted to one year at a constant rate. Its credit quality steps 1 to 6 are read as
+  AAA/AA, A, BBB, BB, B and CCC.
+- `severe_pct` is the default risk weight in the Basel Framework,
+  [MAR22](https://www.bis.org/committees/bcbs/basel-framework/81322/chapter.pdf) Table 2. Source:
+  BIS. These weights set bank capital and are not average default rates.
+
 ### Method
 
 - **Curve:** zero rates at 10 key tenors, solved so that par bonds reprice exactly. Rates are
@@ -89,6 +103,10 @@ published scenarios.
 - **Monte Carlo:** multivariate normal shocks with full revaluation.
 - **Stress tests:** full revaluation under each scenario's instant shocks, with the rate and
   spread parts also shown on their own.
+- **Default losses:** a separate one-year measure. A default costs the market value less a 40%
+  recovery of face (change it with `--loss-rate`). Losses at 99% and 99.9% come from 200,000
+  simulated years at the average rates, in a one-factor model with the Basel corporate
+  correlations. The severe year is the expected loss at the severe rates.
 - **Risk by position:** `--by-position` splits VaR, ES and stress P&L across the holdings, using
   filtered historical VaR unless another method is named. Contributions add up to the portfolio
   total, and a negative one is a hedge. For simulated methods the VaR split rests on one or two
@@ -99,12 +117,15 @@ published scenarios.
 
 ### Limitations
 
-- No default, rating migration, liquidity or issuer-specific risk. This matters most for bonds
-  rated BB and below.
+- VaR and stress tests exclude default losses, which are reported separately. Downgrades,
+  liquidity and issuer-specific price moves are not covered.
+- One-year default rates spread evenly from a three-year rate are probably too low for CCC, where
+  defaults come early, and too high for BB and B.
+- With few issuers, simulated default losses move in large steps from one issuer to the next.
 - Bonds are priced off the fitted curve and rating spread, not from market quotes. Embedded
   options are ignored, and quoted spreads are applied as continuously compounded.
 - Spread shocks are the same at every maturity within a rating.
-- Stress shocks have no probability or time horizon attached, and exclude losses from default.
+- Stress shocks have no probability or time horizon attached.
 - P&L is an instantaneous rate move, excluding carry and roll-down.
 - Horizons over one day scale rate moves by the square root of time.
 - Settlement is same-day, and payments falling on weekends are not moved.
