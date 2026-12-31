@@ -8,13 +8,13 @@ from scipy.stats import chi2
 from .var import estimate
 
 
-def rolling_backtest(method, flows, zeros: pd.DataFrame, confidence=0.99, window=500, n_sims=2_000):
+def rolling_backtest(method, flows, factors: pd.DataFrame, confidence=0.99, window=500, n_sims=2_000):
     """One row per day: VaR and ES set the day before from trailing data, and the realised P&L.
 
     Cash flow times are held fixed, so every day tests today's portfolio
-    against that day's rates.
+    against that day's rates and spreads.
     """
-    levels = zeros.to_numpy()
+    levels = factors.to_numpy()
     changes = np.diff(levels, axis=0)
     if len(changes) <= window:
         raise ValueError(f"backtest needs more than {window} daily changes, got {len(changes)}")
@@ -28,7 +28,7 @@ def rolling_backtest(method, flows, zeros: pd.DataFrame, confidence=0.99, window
         )
         for i in days
     ]
-    result = pd.DataFrame(risk, columns=["var", "es"], index=zeros.index[window + 1 :])
+    result = pd.DataFrame(risk, columns=["var", "es"], index=factors.index[window + 1 :])
     result["pnl"] = pnl[window:]
     result["breach"] = result["pnl"] < -result["var"]
     return result

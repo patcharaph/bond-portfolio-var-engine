@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "bond-portfolio-var-engine"
 version = "0.1.0"
-description = "Interest rate VaR for US Treasury portfolios"
+description = "Interest rate and credit spread VaR for US bond portfolios"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy", "pandas", "scipy"]

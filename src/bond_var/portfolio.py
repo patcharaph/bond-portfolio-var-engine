@@ -1,11 +1,11 @@
-"""Treasury cash flows, pricing and rate sensitivities."""
+"""Bond cash flows, pricing and sensitivities to rates and credit spreads."""
 
 from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 
-from .curve import interp_weights
+from .curve import RATINGS, TENORS, interp_weights
 
 DAYS_PER_YEAR = 365.25
 BP = 1e-4
@@ -13,35 +13,47 @@ BP = 1e-4
 
 @dataclass(frozen=True)
 class CashFlows:
-    """Dollar cash flows at times (in years) from the valuation date."""
+    """Dollar cash flows at times (in years) from the valuation date.
+
+    Risk factors are the zero rates at TENORS. If `spread_weights` is given
+    (cash flows x RATINGS, 1 for the bond's rating), they are followed by the
+    spreads for RATINGS.
+    """
 
     times: np.ndarray
     amounts: np.ndarray
+    spread_weights: np.ndarray | None = None
 
     def __post_init__(self):
-        object.__setattr__(self, "weights", interp_weights(self.times))
+        weights = interp_weights(self.times)
+        if self.spread_weights is not None:
+            weights = np.hstack([weights, self.spread_weights])
+        object.__setattr__(self, "weights", weights)
 
-    def _pvs(self, zeros) -> np.ndarray:
-        return self.amounts * np.exp(-(np.asarray(zeros) @ self.weights.T) * self.times)
+    def _pvs(self, factors) -> np.ndarray:
+        return self.amounts * np.exp(-(np.asarray(factors) @ self.weights.T) * self.times)
 
-    def value(self, zeros):
-        """PV for one zero curve (tenors,) or many (scenarios, tenors)."""
-        return self._pvs(zeros).sum(axis=-1)
+    def value(self, factors):
+        """PV for one set of factors (factors,) or many (scenarios, factors)."""
+        return self._pvs(factors).sum(axis=-1)
 
-    def key_rate_dv01(self, zeros) -> np.ndarray:
-        """Dollar gain per 1bp fall in each key zero rate."""
-        return (self._pvs(zeros) * self.times) @ self.weights * BP
+    def factor_dv01(self, factors) -> np.ndarray:
+        """Dollar gain per 1bp fall in each factor: key-rate DV01s, then spread DV01s."""
+        return (self._pvs(factors) * self.times) @ self.weights * BP
 
-    def duration(self, zeros) -> float:
+    def duration(self, factors) -> float:
         """Sensitivity to a parallel shift in continuously compounded zero rates."""
-        return self._pvs(zeros) @ self.times / self.value(zeros)
+        return self._pvs(factors) @ self.times / self.value(factors)
 
-    def convexity(self, zeros) -> float:
-        return self._pvs(zeros) @ self.times**2 / self.value(zeros)
+    def convexity(self, factors) -> float:
+        return self._pvs(factors) @ self.times**2 / self.value(factors)
 
 
 def load_portfolio(path) -> pd.DataFrame:
-    """CSV columns: name, coupon (percent), maturity, face (negative = short)."""
+    """CSV columns: name, coupon (percent), maturity, face (negative = short).
+
+    An optional rating column marks corporate bonds; blank means Treasury.
+    """
     holdings = pd.read_csv(path, parse_dates=["maturity"])
     columns = ["name", "coupon", "maturity", "face"]
     missing = set(columns) - set(holdings.columns)
@@ -49,7 +61,12 @@ def load_portfolio(path) -> pd.DataFrame:
         raise ValueError(f"portfolio is missing columns: {sorted(missing)}")
     if holdings.empty or holdings[columns].isna().any().any():
         raise ValueError("portfolio is empty or has blank values")
-    return holdings[columns]
+    ratings = holdings["rating"].fillna("") if "rating" in holdings else ""
+    holdings = holdings[columns].assign(rating=ratings)
+    unknown = set(holdings["rating"]) - {"", *RATINGS}
+    if unknown:
+        raise ValueError(f"unknown ratings {sorted(unknown)}, expected {RATINGS} or blank")
+    return holdings
 
 
 def _months_before(maturity, months):
@@ -77,28 +94,39 @@ def bond_cashflows(coupon, maturity, face, valuation_date) -> tuple[CashFlows, f
     return CashFlows(times[keep], amounts[keep]), accrued
 
 
-def portfolio_cashflows(holdings, valuation_date) -> CashFlows:
+def portfolio_cashflows(holdings, valuation_date, with_spreads=False) -> CashFlows:
     """All cash flows of the portfolio pooled together."""
+    rated = holdings["rating"] != ""
+    if rated.any() and not with_spreads:
+        raise ValueError("rated bonds need credit spread data")
     flows = [
         bond_cashflows(h.coupon, h.maturity, h.face, valuation_date)[0]
         for h in holdings.itertuples()
     ]
+    spread_weights = None
+    if with_spreads:
+        by_bond = (holdings["rating"].to_numpy()[:, None] == np.array(RATINGS)).astype(float)
+        spread_weights = np.repeat(by_bond, [len(f.times) for f in flows], axis=0)
     return CashFlows(
-        np.concatenate([f.times for f in flows]), np.concatenate([f.amounts for f in flows])
+        np.concatenate([f.times for f in flows]),
+        np.concatenate([f.amounts for f in flows]),
+        spread_weights,
     )
 
 
-def position_report(holdings, valuation_date, zeros) -> pd.DataFrame:
+def position_report(holdings, valuation_date, factors) -> pd.DataFrame:
+    with_spreads = len(factors) > len(TENORS)
     rows = []
-    for h in holdings.itertuples():
-        flows, accrued = bond_cashflows(h.coupon, h.maturity, h.face, valuation_date)
-        value = flows.value(zeros)
+    for i, h in enumerate(holdings.itertuples()):
+        _, accrued = bond_cashflows(h.coupon, h.maturity, h.face, valuation_date)
+        flows = portfolio_cashflows(holdings.iloc[[i]], valuation_date, with_spreads)
+        value = flows.value(factors)
         rows.append({
             "name": h.name,
             "market_value": value,
             "clean_price": (value - accrued) / h.face * 100,
-            "duration": flows.duration(zeros),
-            "convexity": flows.convexity(zeros),
-            "dv01": flows.key_rate_dv01(zeros).sum(),
+            "duration": flows.duration(factors),
+            "convexity": flows.convexity(factors),
+            "dv01": flows.factor_dv01(factors)[: len(TENORS)].sum(),
         })
     return pd.DataFrame(rows).set_index("name")

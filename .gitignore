@@ -4,3 +4,6 @@ __pycache__/
 .venv/
 build/
 dist/
+
+# ICE BofA spreads are licensed for internal use only and must not be redistributed.
+data/ice_bofa_oas.csv

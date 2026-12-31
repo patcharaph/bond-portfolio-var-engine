@@ -6,7 +6,16 @@ import pytest
 
 from bond_var.backtest import christoffersen, kupiec, mcneil_frey, rolling_backtest
 from bond_var.cli import main
-from bond_var.curve import FRED_TENORS, TENORS, bootstrap, interp_weights, load_par_yields
+from bond_var.curve import (
+    FRED_SPREADS,
+    FRED_TENORS,
+    RATINGS,
+    TENORS,
+    bootstrap,
+    interp_weights,
+    load_par_yields,
+    load_spreads,
+)
 from bond_var.portfolio import CashFlows, bond_cashflows, load_portfolio, portfolio_cashflows
 from bond_var.var import estimate
 
@@ -83,7 +92,7 @@ def test_key_rate_dv01_matches_finite_difference(flows, zeros):
     today = zeros.iloc[-1].to_numpy()
     bumps = np.eye(len(TENORS)) * 1e-4
     numeric = (flows.value(today - bumps) - flows.value(today + bumps)) / 2
-    np.testing.assert_allclose(flows.key_rate_dv01(today), numeric, rtol=1e-5)
+    np.testing.assert_allclose(flows.factor_dv01(today), numeric, rtol=1e-5)
 
 
 def test_historical_var_on_known_parallel_shifts():
@@ -198,6 +207,72 @@ def test_monte_carlo_backtest_has_no_persistent_sampling_bias(flows, zeros):
     simulated = rolling_backtest("monte_carlo", flows, small, window=100)
     exact = rolling_backtest("parametric", flows, small, window=100)
     assert (simulated["var"] / exact["var"]).mean() == pytest.approx(1, abs=0.015)
+
+
+@pytest.fixture(scope="module")
+def spread_csv(par, tmp_path_factory):
+    """Synthetic spreads: the real ICE BofA data must not be redistributed."""
+    dates = par.index[-700:]
+    noise = np.random.default_rng(3).normal(0, 0.01, (len(dates), len(RATINGS)))
+    levels = np.array([0.5, 0.7, 0.9, 1.3, 2.2, 4, 10]) + noise.cumsum(axis=0) / 5
+    path = tmp_path_factory.mktemp("spreads") / "oas.csv"
+    pd.DataFrame(levels, index=dates, columns=list(FRED_SPREADS)).to_csv(path)
+    return path
+
+
+@pytest.fixture(scope="module")
+def mixed(zeros, spread_csv):
+    factors = zeros.join(load_spreads(spread_csv), how="inner")
+    holdings = load_portfolio(DATA / "sample_corporate_portfolio.csv")
+    return portfolio_cashflows(holdings, factors.index[-1], with_spreads=True), factors
+
+
+def test_spread_discounting_closed_form():
+    bbb = np.array([[rating == "BBB" for rating in RATINGS]], dtype=float)
+    bond = CashFlows(np.array([7.0]), np.array([100.0]), bbb)
+    factors = np.r_[FLAT, [0.01, 0.01, 0.01, 0.02, 0.05, 0.05, 0.05]]
+    assert bond.value(factors) == pytest.approx(100 * np.exp(-0.06 * 7))
+
+
+def test_factor_dv01_with_spreads_matches_finite_difference(mixed):
+    flows, factors = mixed
+    today = factors.iloc[-1].to_numpy()
+    bumps = np.eye(len(today)) * 1e-4
+    numeric = (flows.value(today - bumps) - flows.value(today + bumps)) / 2
+    np.testing.assert_allclose(flows.factor_dv01(today), numeric, rtol=1e-5, atol=1e-6)
+    spread_dv01 = pd.Series(flows.factor_dv01(today)[len(TENORS):], index=RATINGS)
+    assert set(spread_dv01.index[spread_dv01 > 0]) == {"AA", "A", "BBB", "BB", "B"}
+
+
+def test_treasuries_ignore_spreads(flows, zeros, mixed):
+    _, factors = mixed
+    holdings = load_portfolio(DATA / "sample_portfolio.csv")
+    with_spreads = portfolio_cashflows(holdings, zeros.index[-1], with_spreads=True)
+    assert with_spreads.value(factors.iloc[-1]) == pytest.approx(flows.value(zeros.iloc[-1]))
+
+
+def test_rated_bonds_need_known_ratings_and_spreads(tmp_path):
+    holdings = load_portfolio(DATA / "sample_corporate_portfolio.csv")
+    with pytest.raises(ValueError, match="need credit spread data"):
+        portfolio_cashflows(holdings, "2026-12-29")
+    holdings.assign(rating="Baa").to_csv(tmp_path / "p.csv", index=False)
+    with pytest.raises(ValueError, match="unknown ratings"):
+        load_portfolio(tmp_path / "p.csv")
+
+
+def test_filtered_handles_factors_that_never_move(mixed):
+    flows, factors = mixed
+    changes = factors.diff().iloc[-300:].to_numpy()
+    rates_only = changes * (np.arange(changes.shape[1]) < len(TENORS))
+    risk = estimate("filtered", flows, factors.iloc[-1], rates_only)
+    assert np.isfinite(risk).all() and risk.var > 0
+
+
+def test_cli_report_with_spreads(capsys, spread_csv):
+    main(["--portfolio", str(DATA / "sample_corporate_portfolio.csv"),
+          "--yields", str(DATA / "treasury_par_yields.csv"), "--spreads", str(spread_csv)])
+    out = capsys.readouterr().out
+    assert all(word in out for word in ["Spread DV01", "VaR spreads only", "Corp BB 5Y"])
 
 
 def test_cli_report(capsys):

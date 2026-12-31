@@ -1,11 +1,12 @@
-"""Command line report: positions, key-rate DV01s, VaR/ES and optional backtest."""
+"""Command line report: positions, sensitivities, VaR/ES and optional backtest."""
 
 import argparse
 
+import numpy as np
 import pandas as pd
 
 from .backtest import christoffersen, kupiec, mcneil_frey, rolling_backtest
-from .curve import TENORS, bootstrap, load_par_yields
+from .curve import RATINGS, TENORS, bootstrap, load_par_yields, load_spreads
 from .portfolio import load_portfolio, portfolio_cashflows, position_report
 from .var import METHODS, estimate
 
@@ -14,6 +15,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="bond-var", description=__doc__)
     parser.add_argument("--portfolio", required=True, help="holdings CSV")
     parser.add_argument("--yields", required=True, help="FRED par yield CSV")
+    parser.add_argument("--spreads", help="FRED credit spread CSV, needed for rated bonds")
     parser.add_argument("--date", help="valuation date (default: latest curve)")
     parser.add_argument("--confidence", type=float, default=0.99)
     parser.add_argument("--horizon", type=int, default=1, help="VaR horizon in trading days")
@@ -31,41 +33,61 @@ def main(argv=None):
         parser.error(str(error))
 
 
+def print_with_total(values, labels):
+    series = pd.Series(values, index=labels)
+    series["Total"] = series.sum()
+    print(series.to_string(float_format="{:,.0f}".format))
+
+
 def run(args):
     par = load_par_yields(args.yields)
+    if args.spreads:
+        spreads = load_spreads(args.spreads)
+        par = par.loc[par.index.intersection(spreads.index)]
     if args.date:
         date = pd.Timestamp(args.date)
         if date not in par.index:
-            raise ValueError(f"no complete yield curve for {args.date}")
+            raise ValueError(f"no complete market data for {args.date}")
         par = par.loc[:date]
     if len(par) <= args.window:
         raise ValueError(f"--window {args.window} needs {args.window + 1} curves, got {len(par)}")
-    zeros = bootstrap(par)
-    date, today = zeros.index[-1], zeros.iloc[-1].to_numpy()
-    changes = zeros.diff().iloc[-args.window :]
+    factors = bootstrap(par)
+    if args.spreads:
+        factors = factors.join(spreads)
+    date, today = factors.index[-1], factors.iloc[-1].to_numpy()
+    changes = factors.diff().iloc[-args.window :].to_numpy()
 
     holdings = load_portfolio(args.portfolio)
-    flows = portfolio_cashflows(holdings, date)
+    flows = portfolio_cashflows(holdings, date, with_spreads=bool(args.spreads))
     positions = position_report(holdings, date, today)
 
     print(f"Valuation date {date:%Y-%m-%d}, market value {flows.value(today):,.0f}\n")
     print(positions.to_string(float_format="{:,.2f}".format))
     print("\nKey-rate DV01")
-    dv01 = pd.Series(flows.key_rate_dv01(today), index=[f"{t:g}Y" for t in TENORS])
-    dv01["Total"] = dv01.sum()
-    print(dv01.to_string(float_format="{:,.0f}".format))
+    dv01 = flows.factor_dv01(today)
+    print_with_total(dv01[: len(TENORS)], [f"{t:g}Y" for t in TENORS])
+    if args.spreads:
+        print("\nSpread DV01")
+        print_with_total(dv01[len(TENORS) :], RATINGS)
 
     print(f"\n{args.horizon}-day risk at {args.confidence:.1%}, {args.window}-day window")
     risk = pd.DataFrame(
         {m: estimate(m, flows, today, changes, args.confidence, args.horizon) for m in METHODS},
         index=["VaR", "ES"],
     ).T
+    if args.spreads:
+        is_rate = np.arange(changes.shape[1]) < len(TENORS)
+        for label, used in (("VaR rates only", is_rate), ("VaR spreads only", ~is_rate)):
+            risk[label] = [
+                estimate(m, flows, today, changes * used, args.confidence, args.horizon).var
+                for m in METHODS
+            ]
     print(risk.to_string(float_format="{:,.0f}".format))
 
     if args.backtest:
         rows = {}
         for method in METHODS:
-            result = rolling_backtest(method, flows, zeros, args.confidence, args.window)
+            result = rolling_backtest(method, flows, factors, args.confidence, args.window)
             breach = result["breach"]
             loss_to_es, es_p = mcneil_frey(result)
             rows[method] = {

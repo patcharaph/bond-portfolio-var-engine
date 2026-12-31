@@ -1,1 +1,1 @@
-"""Interest rate VaR for US Treasury portfolios."""
+"""Interest rate and credit spread VaR for US bond portfolios."""

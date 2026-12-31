@@ -1,13 +1,13 @@
 # Bond Portfolio VaR Engine
 
-Interest rate Value at Risk and expected shortfall for government bond portfolios. An
-independent educational project, not a production risk model. It has two separate parts:
+Value at Risk and expected shortfall for bond portfolios, covering interest rate and credit
+spread risk. An independent educational project, not a production risk model. It has two separate parts:
 
 | | Python engine (`src/bond_var`) | Web lab (`index.html`) |
 |---|---|---|
 | Purpose | Main engine | Teaching and checking against Excel |
 | Data | Real US Treasury yields from FRED | Synthetic yields and holdings (THB) |
-| Bonds | Semiannual coupons, any maturity | Annual coupons, 1Y/2Y/3Y, valued on a coupon date |
+| Bonds | US Treasuries and rated corporates, semiannual coupons, any maturity | Annual coupons, 1Y/2Y/3Y, valued on a coupon date |
 | VaR methods | Historical, filtered historical, parametric, EWMA, Monte Carlo | Historical: full repricing and key-rate DV01 |
 | Backtest | Kupiec, Christoffersen and McNeil-Frey | None |
 
@@ -24,12 +24,20 @@ bond-var --portfolio data/sample_portfolio.csv --yields data/treasury_par_yields
 pytest
 ```
 
+With corporate bonds (download the spreads first, see Inputs):
+
+```
+bond-var --portfolio data/sample_corporate_portfolio.csv --yields data/treasury_par_yields.csv \
+  --spreads data/ice_bofa_oas.csv --window 250 --backtest
+```
+
 Options: `--date`, `--confidence` (0.99), `--horizon` in trading days (1), `--window` (500).
 
 ### Inputs
 
 **Portfolio** CSV: `name,coupon,maturity,face`, with the coupon in percent. A negative face is
-a short position. `data/sample_portfolio.csv` is made up for illustration.
+a short position. An optional `rating` column (AAA, AA, A, BBB, BB, B, CCC) marks corporate
+bonds; blank means Treasury. Both sample portfolios are made up for illustration.
 
 **Yields** CSV: Treasury constant maturity par yields from FRED. The sample runs from 2021 to
 2026-12-29. To refresh it (no API key needed):
@@ -38,13 +46,26 @@ a short position. `data/sample_portfolio.csv` is made up for illustration.
 curl -o data/treasury_par_yields.csv "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS3MO,DGS6MO,DGS1,DGS2,DGS3,DGS5,DGS7,DGS10,DGS20,DGS30"
 ```
 
+**Credit spreads** CSV, only needed for rated bonds: ICE BofA option-adjusted spread indices by
+rating, from FRED. ICE does not allow redistribution, so the file is not included and is ignored
+by git. Download your own copy, and do not commit it:
+
+```
+curl -o data/ice_bofa_oas.csv "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLC0A1CAAA,BAMLC0A2CAA,BAMLC0A3CA,BAMLC0A4CBBB,BAMLH0A1HYBB,BAMLH0A2HYB,BAMLH0A3HYC"
+```
+
+FRED only provides the latest three years, so use a window of about 250 days when backtesting.
+
 ### Method
 
 - **Curve:** zero rates at 10 key tenors, solved so that par bonds reprice exactly. Rates are
   continuously compounded and linear between tenors.
-- **Historical:** replays the window's daily zero rate changes with full revaluation.
+- **Credit spreads:** one spread per rating, added to the zero curve at every maturity. The seven
+  spreads join the zero rates as risk factors, so every VaR method captures how the two move
+  together. The report also shows VaR from rates alone and from spreads alone.
+- **Historical:** replays the window's daily factor changes with full revaluation.
 - **Filtered historical:** rescales each past change from the volatility at the time to current
-  volatility (EWMA per tenor, daily decay 0.94), then replays it with full revaluation.
+  volatility (EWMA per factor, daily decay 0.94), then replays it with full revaluation.
 - **Parametric:** delta-normal on key-rate DV01s, so it ignores convexity.
 - **EWMA:** parametric VaR with exponentially weighted covariance (daily decay 0.94), so it reacts
   faster to changes in volatility.
@@ -55,8 +76,11 @@ curl -o data/treasury_par_yields.csv "https://fred.stlouisfed.org/graph/fredgrap
 
 ### Limitations
 
-- Interest rate risk only: no credit, liquidity, or issue-specific spreads. Bonds are priced
-  off the fitted curve, not from market quotes.
+- No default, rating migration, liquidity or issuer-specific risk. This matters most for bonds
+  rated BB and below.
+- Bonds are priced off the fitted curve and rating spread, not from market quotes. Embedded
+  options are ignored, and quoted spreads are applied as continuously compounded.
+- Spread shocks are the same at every maturity within a rating.
 - P&L is an instantaneous rate move, excluding carry and roll-down.
 - Horizons over one day scale rate moves by the square root of time.
 - Settlement is same-day, and payments falling on weekends are not moved.
@@ -101,7 +125,3 @@ node tests/verify.cjs index.html tests/excel_expected.json
 
 This needs Node.js but no npm packages. It checks all 250 scenario P&Ls and 750 bond values
 against Excel within 0.02 THB, plus edge cases. The page has also been checked in Chrome.
-
-## Next steps
-
-- Corporate bond spread curves and spread risk.
