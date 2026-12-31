@@ -7,11 +7,12 @@ excluded. Horizons beyond one day scale rate moves by sqrt(horizon).
 from typing import NamedTuple
 
 import numpy as np
+from scipy.signal import lfilter
 from scipy.stats import norm
 
 from .portfolio import BP, CashFlows
 
-METHODS = ("historical", "parametric", "ewma", "monte_carlo")
+METHODS = ("historical", "filtered", "parametric", "ewma", "monte_carlo")
 EWMA_DECAY = 0.94  # RiskMetrics daily decay
 
 
@@ -26,6 +27,18 @@ def _tail(pnl, confidence) -> Risk:
     return Risk(float(var), float(losses[losses >= var].mean()))
 
 
+def _rescale_to_current_volatility(changes):
+    """Scale each day's change by current volatility / volatility forecast for that day.
+
+    EWMA volatility per tenor, started at the window average. Each day's forecast
+    uses that starting value and earlier days only, never the day itself.
+    """
+    start = (changes**2).mean(axis=0)
+    updates = np.vstack([start, (1 - EWMA_DECAY) * changes**2])
+    variance = lfilter([1], [1, -EWMA_DECAY], updates, axis=0)
+    return changes * np.sqrt(variance[-1] / variance[:-1])
+
+
 def estimate(
     method, flows: CashFlows, zeros, changes, confidence=0.99, horizon=1, n_sims=10_000, seed=0
 ) -> Risk:
@@ -38,7 +51,9 @@ def estimate(
     if len(changes) < 2:
         raise ValueError("need at least two daily changes")
     scale = np.sqrt(horizon)
-    if method == "historical":
+    if method == "filtered":
+        changes = _rescale_to_current_volatility(changes)
+    if method in ("historical", "filtered"):
         return _tail(flows.value(zeros + scale * changes) - flows.value(zeros), confidence)
 
     # Daily drift is assumed to be zero. EWMA is parametric VaR with recent days weighted more.

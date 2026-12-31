@@ -118,6 +118,25 @@ def test_ewma_equals_parametric_when_volatility_is_constant(flows, zeros):
     np.testing.assert_allclose(estimate("ewma", *args), estimate("parametric", *args))
 
 
+def test_filtered_rescales_by_volatility_known_before_each_day():
+    bond = CashFlows(np.array([1.0]), np.array([100.0]))
+    moves = np.array([1e-3, 3e-3])
+    v0 = 5e-6  # window average of squared moves
+    v1 = 0.94 * v0 + 0.06 * 1e-6
+    v2 = 0.94 * v1 + 0.06 * 9e-6
+    shocks = moves * np.sqrt(v2 / np.array([v0, v1]))
+    risk = estimate("filtered", bond, FLAT, np.outer(moves, np.ones(len(TENORS))), 0.5)
+    losses = bond.value(FLAT) * (1 - np.exp(-shocks))
+    assert risk.var == pytest.approx(losses.mean())
+    assert risk.es == pytest.approx(losses[1])
+
+
+def test_filtered_equals_historical_when_volatility_is_constant(flows, zeros):
+    changes = np.outer(np.tile([1e-3, -1e-3], 50), np.ones(len(TENORS)))
+    args = (flows, zeros.iloc[-1], changes)
+    np.testing.assert_allclose(estimate("filtered", *args), estimate("historical", *args))
+
+
 def test_monte_carlo_agrees_with_parametric_for_small_moves(flows, zeros):
     args = (flows, zeros.iloc[-1], zeros.diff().iloc[-500:] / 100)
     simulated = estimate("monte_carlo", *args, n_sims=200_000)
@@ -141,11 +160,12 @@ def test_christoffersen_flags_clusters_only():
     assert christoffersen(np.zeros(500, dtype=bool)) == (0.0, 1.0)
 
 
-def test_backtest_var_uses_no_future_data(flows, zeros):
-    base = rolling_backtest("historical", flows, zeros.iloc[:120], window=100)
+@pytest.mark.parametrize("method", ["historical", "filtered", "ewma"])
+def test_backtest_var_uses_no_future_data(method, flows, zeros):
+    base = rolling_backtest(method, flows, zeros.iloc[:120], window=100)
     altered = zeros.iloc[:120].copy()
     altered.iloc[-1] += 0.05
-    shocked = rolling_backtest("historical", flows, altered, window=100)
+    shocked = rolling_backtest(method, flows, altered, window=100)
     pd.testing.assert_series_equal(base["var"], shocked["var"])
     assert shocked["breach"].iloc[-1]
     assert len(base) == 19 and base.index[-1] == zeros.index[119]
