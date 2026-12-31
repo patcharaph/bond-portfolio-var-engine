@@ -1,5 +1,7 @@
 # Bond Portfolio VaR Engine
 
+[![Tests](https://github.com/patcharaph/bond-portfolio-var-engine/actions/workflows/tests.yml/badge.svg)](https://github.com/patcharaph/bond-portfolio-var-engine/actions/workflows/tests.yml)
+
 Value at Risk and expected shortfall for bond portfolios, covering interest rate and credit
 spread risk, with stress tests. An independent educational project, not a production risk model. It has two separate parts:
 
