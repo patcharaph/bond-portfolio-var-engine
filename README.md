@@ -1,9 +1,22 @@
 # Bond Portfolio VaR Engine
 
-Interest rate Value at Risk for US Treasury portfolios: curve bootstrapping, full
-revaluation, key-rate DV01s, three VaR methods with expected shortfall, and backtesting.
+Interest rate Value at Risk and expected shortfall for government bond portfolios. An
+independent educational project, not a production risk model. It has two separate parts:
 
-## Usage
+| | Python engine (`src/bond_var`) | Web lab (`index.html`) |
+|---|---|---|
+| Purpose | Main engine | Teaching and checking against Excel |
+| Data | Real US Treasury yields from FRED | Synthetic yields and holdings (THB) |
+| Bonds | Semiannual coupons, any maturity | Annual coupons, 1Y/2Y/3Y, valued on a coupon date |
+| VaR methods | Historical, parametric, Monte Carlo | Historical: full repricing and key-rate DV01 |
+| Backtest | Kupiec and Christoffersen | None |
+
+Their results are not directly comparable: the data, compounding, and quantile and ES
+conventions differ.
+
+## Python engine
+
+### Usage
 
 ```
 pip install -e ".[dev]"
@@ -13,7 +26,7 @@ pytest
 
 Options: `--date`, `--confidence` (0.99), `--horizon` in trading days (1), `--window` (500).
 
-## Inputs
+### Inputs
 
 **Portfolio** CSV: `name,coupon,maturity,face`, with the coupon in percent. A negative face is
 a short position. `data/sample_portfolio.csv` is made up for illustration.
@@ -25,7 +38,7 @@ a short position. `data/sample_portfolio.csv` is made up for illustration.
 curl -o data/treasury_par_yields.csv "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS3MO,DGS6MO,DGS1,DGS2,DGS3,DGS5,DGS7,DGS10,DGS20,DGS30"
 ```
 
-## Method
+### Method
 
 - **Curve:** zero rates at 10 key tenors, solved so that par bonds reprice exactly. Rates are
   continuously compounded and linear between tenors.
@@ -35,7 +48,7 @@ curl -o data/treasury_par_yields.csv "https://fred.stlouisfed.org/graph/fredgrap
 - **Backtest:** rolling one-day VaR with Kupiec (breach rate) and Christoffersen
   (breach independence) tests.
 
-## Limitations
+### Limitations
 
 - Interest rate risk only: no credit, liquidity, or issue-specific spreads. Bonds are priced
   off the fitted curve, not from market quotes.
@@ -43,3 +56,46 @@ curl -o data/treasury_par_yields.csv "https://fred.stlouisfed.org/graph/fredgrap
 - Horizons over one day scale rate moves by the square root of time.
 - Settlement is same-day, and payments falling on weekends are not moved.
 - The backtest holds today's cash flow times fixed through history.
+
+## Web lab
+
+Open `index.html` in a desktop browser. It needs no installation or network access. Enter the
+same inputs in `excel/Bond_Portfolio_Full_Repricing_VaR.xlsx` to compare. All its data is
+synthetic; do not add internal or proprietary data to this repository.
+
+### Model
+
+- 251 synthetic spot curves give 250 one-day shocks, which are added to the current curve.
+  Scenario 1 is a tutorial shock (+50, +100, 0 bp), not a sampled move.
+- Full repricing discounts every cash flow at its shocked spot rate with annual compounding.
+- Key-rate DV01 bumps each spot rate by +1 bp and applies the shocks linearly.
+- VaR is the nearest-rank loss quantile. ES averages the worst tail with fractional weights.
+- Not covered: credit spread, carry, default, FX, accrued interest and non-annual dates.
+
+### Expected results
+
+Face 100M THB each, 3% coupons and curve, maturities 1/2/3 years, amounts in THB:
+
+| Case | VaR | ES |
+|---|---:|---:|
+| Full repricing, 99% | 635,052.81 | 1,389,175.12 |
+| Key-rate DV01, 99% | 636,146.49 | 1,401,974.67 |
+| Full repricing, 95% | 479,469.59 | 697,751.76 |
+| Full repricing, 99%, no Bond C | 348,680.75 | 1,153,866.73 |
+
+Portfolio value is 300,000,000 and scenario 1 loses 2,423,440.84. That one scenario makes up
+about 70% of the 99% full repricing ES, so do not read the ES as a realistic risk level.
+
+### Verification
+
+```
+node tests/verify.cjs index.html tests/excel_expected.json
+```
+
+This needs Node.js but no npm packages. It checks all 250 scenario P&Ls and 750 bond values
+against Excel within 0.02 THB, plus edge cases. The page has also been checked in Chrome.
+
+## Next steps
+
+1. EWMA covariance for parametric VaR.
+2. Corporate bond spread curves and spread risk.
