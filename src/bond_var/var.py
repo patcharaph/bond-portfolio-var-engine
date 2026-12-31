@@ -1,0 +1,54 @@
+"""Value at Risk and expected shortfall, both reported as positive losses.
+
+P&L is the instantaneous effect of zero rate moves; carry and roll-down are
+excluded. Horizons beyond one day scale rate moves by sqrt(horizon).
+"""
+
+from typing import NamedTuple
+
+import numpy as np
+from scipy.stats import norm
+
+from .portfolio import BP, CashFlows
+
+METHODS = ("historical", "parametric", "monte_carlo")
+
+
+class Risk(NamedTuple):
+    var: float
+    es: float
+
+
+def _tail(pnl, confidence) -> Risk:
+    losses = -pnl
+    var = np.quantile(losses, confidence)
+    return Risk(float(var), float(losses[losses >= var].mean()))
+
+
+def estimate(
+    method, flows: CashFlows, zeros, changes, confidence=0.99, horizon=1, n_sims=10_000, seed=0
+) -> Risk:
+    """VaR and ES at `zeros`, given one-day zero rate `changes` (days x tenors)."""
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be between 0 and 1")
+    if horizon <= 0:
+        raise ValueError("horizon must be positive")
+    zeros, changes = np.asarray(zeros), np.asarray(changes)
+    if len(changes) < 2:
+        raise ValueError("need at least two daily changes")
+    scale = np.sqrt(horizon)
+    if method == "historical":
+        return _tail(flows.value(zeros + scale * changes) - flows.value(zeros), confidence)
+
+    cov = changes.T @ changes / len(changes)  # daily drift is assumed to be zero
+    if method == "parametric":
+        delta = flows.key_rate_dv01(zeros) / BP
+        sigma = scale * np.sqrt(delta @ cov @ delta)
+        z = norm.ppf(confidence)
+        return Risk(float(sigma * z), float(sigma * norm.pdf(z) / (1 - confidence)))
+    if method == "monte_carlo":
+        shocks = np.random.default_rng(seed).multivariate_normal(
+            np.zeros(len(cov)), cov, size=n_sims
+        )
+        return _tail(flows.value(zeros + scale * shocks) - flows.value(zeros), confidence)
+    raise ValueError(f"unknown method {method!r}, expected one of {METHODS}")

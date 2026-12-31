@@ -1,0 +1,144 @@
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from bond_var.backtest import christoffersen, kupiec, rolling_backtest
+from bond_var.cli import main
+from bond_var.curve import FRED_TENORS, TENORS, bootstrap, interp_weights, load_par_yields
+from bond_var.portfolio import CashFlows, bond_cashflows, load_portfolio, portfolio_cashflows
+from bond_var.var import estimate
+
+DATA = Path(__file__).parents[1] / "data"
+FLAT = np.full(len(TENORS), 0.04)
+
+
+@pytest.fixture(scope="module")
+def par():
+    return load_par_yields(DATA / "treasury_par_yields.csv")
+
+
+@pytest.fixture(scope="module")
+def zeros(par):
+    return bootstrap(par)
+
+
+@pytest.fixture(scope="module")
+def flows(zeros):
+    return portfolio_cashflows(load_portfolio(DATA / "sample_portfolio.csv"), zeros.index[-1])
+
+
+def test_bootstrap_reprices_par_bonds_on_every_date(par, zeros):
+    for tenor in TENORS[TENORS >= 1]:
+        times = np.arange(0.5, tenor + 0.1, 0.5)
+        discount = np.exp(-(zeros.to_numpy() @ interp_weights(times).T) * times)
+        price = par[tenor] / 2 * discount.sum(axis=1) + discount[:, -1]
+        np.testing.assert_allclose(price, 1, atol=1e-10)
+
+
+def test_flat_par_curve_gives_flat_zeros():
+    par = pd.DataFrame([[0.04] * 9], columns=TENORS[1:])
+    np.testing.assert_allclose(bootstrap(par), 2 * np.log(1.02), atol=1e-12)
+
+
+def test_loader_drops_holidays_and_history_before_a_long_gap(tmp_path):
+    dates = ["2002-01-02", "2006-02-09", "2006-02-10", "2006-02-13"]
+    raw = pd.DataFrame(5.0, index=pd.Index(dates, name="observation_date"), columns=FRED_TENORS)
+    raw.loc["2006-02-10", "DGS30"] = np.nan
+    raw.to_csv(tmp_path / "y.csv")
+    loaded = load_par_yields(tmp_path / "y.csv")
+    assert list(loaded.index) == [pd.Timestamp("2006-02-09"), pd.Timestamp("2006-02-13")]
+    assert (loaded == 0.05).all().all()
+
+
+def test_coupon_schedule_and_accrued():
+    flows, accrued = bond_cashflows(6, "2026-08-31", 100, "2025-04-15")
+    expected = pd.to_datetime(["2025-08-31", "2026-02-28", "2026-08-31"])
+    days = (expected - pd.Timestamp("2025-04-15")).days
+    np.testing.assert_allclose(flows.times, days / 365.25)
+    np.testing.assert_allclose(flows.amounts, [3, 3, 103])
+    assert accrued == pytest.approx(3 * 46 / 184)  # Feb 28 -> Apr 15 over Feb 28 -> Aug 31
+
+
+def test_coupon_paid_on_valuation_date_is_excluded():
+    flows, accrued = bond_cashflows(6, "2026-05-15", 100, "2025-11-15")
+    np.testing.assert_allclose(flows.amounts, [103])
+    assert accrued == 0
+
+
+def test_matured_bond_is_rejected():
+    with pytest.raises(ValueError, match="matured"):
+        bond_cashflows(5, "2025-01-01", 100, "2025-01-01")
+
+
+def test_zero_coupon_closed_form():
+    bond = CashFlows(np.array([7.0]), np.array([100.0]))
+    assert bond.value(FLAT) == pytest.approx(100 * np.exp(-0.28))
+    assert bond.duration(FLAT) == pytest.approx(7)
+    assert bond.convexity(FLAT) == pytest.approx(49)
+
+
+def test_key_rate_dv01_matches_finite_difference(flows, zeros):
+    today = zeros.iloc[-1].to_numpy()
+    bumps = np.eye(len(TENORS)) * 1e-4
+    numeric = (flows.value(today - bumps) - flows.value(today + bumps)) / 2
+    np.testing.assert_allclose(flows.key_rate_dv01(today), numeric, rtol=1e-5)
+
+
+def test_historical_var_on_known_parallel_shifts():
+    bond = CashFlows(np.array([1.0]), np.array([100.0]))
+    shifts = np.arange(101) * 1e-4
+    risk = estimate("historical", bond, FLAT, np.outer(shifts, np.ones(len(TENORS))), 0.95)
+    loss = bond.value(FLAT) * (1 - np.exp(-shifts))
+    assert risk.var == pytest.approx(loss[95])
+    assert risk.es == pytest.approx(loss[95:].mean())
+
+
+def test_parametric_var_closed_form():
+    bond = CashFlows(np.array([10.0]), np.array([100.0]))
+    changes = np.outer([1e-3, -1e-3], np.ones(len(TENORS)))  # zero-mean sigma of 10bp
+    risk = estimate("parametric", bond, FLAT, changes, 0.99, horizon=4)
+    sigma = bond.value(FLAT) * 10 * 1e-3 * 2
+    assert risk.var == pytest.approx(2.326348 * sigma)
+    assert risk.es == pytest.approx(2.665214 * sigma)
+
+
+def test_monte_carlo_agrees_with_parametric_for_small_moves(flows, zeros):
+    args = (flows, zeros.iloc[-1], zeros.diff().iloc[-500:] / 100)
+    simulated = estimate("monte_carlo", *args, n_sims=200_000)
+    np.testing.assert_allclose(simulated, estimate("parametric", *args), rtol=0.02)
+
+
+def test_kupiec_known_value():
+    breaches = np.zeros(250, dtype=bool)
+    breaches[:5] = True
+    lr, p = kupiec(breaches, 0.99)
+    assert lr == pytest.approx(1.9568, abs=1e-4)
+    assert p == pytest.approx(0.1619, abs=1e-4)
+
+
+def test_christoffersen_flags_clusters_only():
+    clustered, spread = np.zeros(500, dtype=bool), np.zeros(500, dtype=bool)
+    clustered[100:110] = True
+    spread[::50] = True
+    assert christoffersen(clustered)[1] < 0.001
+    assert christoffersen(spread)[1] > 0.05
+    assert christoffersen(np.zeros(500, dtype=bool)) == (0.0, 1.0)
+
+
+def test_backtest_var_uses_no_future_data(flows, zeros):
+    base = rolling_backtest("historical", flows, zeros.iloc[:120], window=100)
+    altered = zeros.iloc[:120].copy()
+    altered.iloc[-1] += 0.05
+    shocked = rolling_backtest("historical", flows, altered, window=100)
+    pd.testing.assert_series_equal(base["var"], shocked["var"])
+    assert shocked["breach"].iloc[-1]
+    assert len(base) == 19 and base.index[-1] == zeros.index[119]
+
+
+def test_cli_report(capsys):
+    main(["--portfolio", str(DATA / "sample_portfolio.csv"),
+          "--yields", str(DATA / "treasury_par_yields.csv")])
+    out = capsys.readouterr().out
+    assert all(word in out for word in ["Key-rate DV01", "historical", "monte_carlo", "Bond 30Y"])
