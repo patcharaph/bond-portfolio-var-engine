@@ -4,7 +4,7 @@ import argparse
 
 import pandas as pd
 
-from .backtest import christoffersen, kupiec, rolling_backtest
+from .backtest import christoffersen, kupiec, mcneil_frey, rolling_backtest
 from .curve import TENORS, bootstrap, load_par_yields
 from .portfolio import load_portfolio, portfolio_cashflows, position_report
 from .var import METHODS, estimate
@@ -65,13 +65,17 @@ def run(args):
     if args.backtest:
         rows = {}
         for method in METHODS:
-            breach = rolling_backtest(method, flows, zeros, args.confidence, args.window)["breach"]
+            result = rolling_backtest(method, flows, zeros, args.confidence, args.window)
+            breach = result["breach"]
+            loss_to_es, es_p = mcneil_frey(result)
             rows[method] = {
                 "days": len(breach),
                 "breaches": breach.sum(),
                 "expected": round(len(breach) * (1 - args.confidence), 1),
                 "kupiec_p": round(kupiec(breach, args.confidence)[1], 4),
                 "christoffersen_p": round(christoffersen(breach)[1], 4),
+                "loss/ES": round(loss_to_es, 3),
+                "es_p": round(es_p, 4),
             }
         print("\nOne-day backtest (p-value below 0.05 rejects the model)")
         print(pd.DataFrame(rows).T.astype({"days": int, "breaches": int}).to_string())

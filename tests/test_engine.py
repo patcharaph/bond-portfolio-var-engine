@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from bond_var.backtest import christoffersen, kupiec, rolling_backtest
+from bond_var.backtest import christoffersen, kupiec, mcneil_frey, rolling_backtest
 from bond_var.cli import main
 from bond_var.curve import FRED_TENORS, TENORS, bootstrap, interp_weights, load_par_yields
 from bond_var.portfolio import CashFlows, bond_cashflows, load_portfolio, portfolio_cashflows
@@ -160,15 +160,44 @@ def test_christoffersen_flags_clusters_only():
     assert christoffersen(np.zeros(500, dtype=bool)) == (0.0, 1.0)
 
 
+def _breach_days(losses, es=100.0):
+    losses = np.asarray(losses, dtype=float)
+    return pd.DataFrame({"es": es, "pnl": -losses, "breach": losses > 80})
+
+
+def test_mcneil_frey_rejects_only_es_that_is_too_low():
+    # Normal breach days average 100 and must pass; quiet days must be ignored.
+    fair = np.r_[np.linspace(85, 115, 20), np.zeros(500)]
+    ratio, p = mcneil_frey(_breach_days(fair))
+    assert ratio == pytest.approx(1) and 0.4 < p < 0.6
+    ratio, p = mcneil_frey(_breach_days(fair * 1.2))
+    assert ratio == pytest.approx(1.2) and p < 0.01
+    assert mcneil_frey(_breach_days(fair, es=120))[1] > 0.95
+
+
+def test_mcneil_frey_needs_two_breaches():
+    ratio, p = mcneil_frey(_breach_days([110, 0]))
+    assert ratio == pytest.approx(1.1) and np.isnan(p)
+    assert np.isnan(mcneil_frey(_breach_days([0, 0]))).all()
+
+
 @pytest.mark.parametrize("method", ["historical", "filtered", "ewma"])
 def test_backtest_var_uses_no_future_data(method, flows, zeros):
     base = rolling_backtest(method, flows, zeros.iloc[:120], window=100)
     altered = zeros.iloc[:120].copy()
     altered.iloc[-1] += 0.05
     shocked = rolling_backtest(method, flows, altered, window=100)
-    pd.testing.assert_series_equal(base["var"], shocked["var"])
+    pd.testing.assert_frame_equal(base[["var", "es"]], shocked[["var", "es"]])
     assert shocked["breach"].iloc[-1]
     assert len(base) == 19 and base.index[-1] == zeros.index[119]
+
+
+def test_monte_carlo_backtest_has_no_persistent_sampling_bias(flows, zeros):
+    # Small moves, so Monte Carlo and parametric VaR should agree on average.
+    small = zeros.iloc[-1] + (zeros.iloc[-400:] - zeros.iloc[-1]) / 100
+    simulated = rolling_backtest("monte_carlo", flows, small, window=100)
+    exact = rolling_backtest("parametric", flows, small, window=100)
+    assert (simulated["var"] / exact["var"]).mean() == pytest.approx(1, abs=0.015)
 
 
 def test_cli_report(capsys):

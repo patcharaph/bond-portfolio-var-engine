@@ -9,7 +9,7 @@ independent educational project, not a production risk model. It has two separat
 | Data | Real US Treasury yields from FRED | Synthetic yields and holdings (THB) |
 | Bonds | Semiannual coupons, any maturity | Annual coupons, 1Y/2Y/3Y, valued on a coupon date |
 | VaR methods | Historical, filtered historical, parametric, EWMA, Monte Carlo | Historical: full repricing and key-rate DV01 |
-| Backtest | Kupiec and Christoffersen | None |
+| Backtest | Kupiec, Christoffersen and McNeil-Frey | None |
 
 Their results are not directly comparable: the data, compounding, and quantile and ES
 conventions differ.
@@ -49,8 +49,9 @@ curl -o data/treasury_par_yields.csv "https://fred.stlouisfed.org/graph/fredgrap
 - **EWMA:** parametric VaR with exponentially weighted covariance (daily decay 0.94), so it reacts
   faster to changes in volatility.
 - **Monte Carlo:** multivariate normal shocks with full revaluation.
-- **Backtest:** rolling one-day VaR with Kupiec (breach rate) and Christoffersen
-  (breach independence) tests.
+- **Backtest:** rolling one-day VaR and ES. Kupiec tests the breach rate, Christoffersen tests
+  breach independence, and McNeil-Frey tests whether losses on breach days exceed ES on average
+  (one-sided, studentised bootstrap).
 
 ### Limitations
 
@@ -59,6 +60,8 @@ curl -o data/treasury_par_yields.csv "https://fred.stlouisfed.org/graph/fredgrap
 - P&L is an instantaneous rate move, excluding carry and roll-down.
 - Horizons over one day scale rate moves by the square root of time.
 - Settlement is same-day, and payments falling on weekends are not moved.
+- The ES test sees only breach days, so it has limited power at 99%. Run it at
+  `--confidence 0.975` or `0.95` as well.
 - The backtest holds today's cash flow times fixed through history.
 
 ## Web lab
