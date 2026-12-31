@@ -374,6 +374,26 @@ def test_default_risk_without_rated_bonds_and_bad_inputs(tmp_path):
         load_default_rates(tmp_path / "r.csv")
 
 
+@pytest.mark.parametrize("row, message", [
+    ("A,5,05/06/2030,1000,", "05/06/2030.*YYYY-MM-DD"),
+    ('A,5,2030-06-05,"1,000,000",', "face '1,000,000'"),
+    ("A,5%,2030-06-05,1000,", "coupon '5%'"),
+    ("A,5,2030-06-05,1000,N/A", "unknown ratings"),
+    ("A,5,2030-06-05,,", "blank values"),
+])
+def test_portfolio_rejects_ambiguous_or_unclear_values(row, message, tmp_path):
+    (tmp_path / "p.csv").write_text(f"name,coupon,maturity,face,rating\n{row}\n")
+    with pytest.raises(ValueError, match=message):
+        load_portfolio(tmp_path / "p.csv")
+
+
+def test_portfolio_accepts_files_saved_by_excel(tmp_path):
+    (tmp_path / "p.csv").write_bytes(
+        b"\xef\xbb\xbfname,coupon,maturity,face\r\nA,5,2036-11-15,1000\r\n,,,\r\n")
+    holdings = load_portfolio(tmp_path / "p.csv")
+    assert len(holdings) == 1 and holdings["face"].iloc[0] == 1000
+
+
 def test_blank_issuers_fall_back_to_the_bond_name(tmp_path):
     (tmp_path / "p.csv").write_text(
         "name,coupon,maturity,face,rating,issuer\nX 5Y,5,2031-01-15,100,BBB,X Corp\n"

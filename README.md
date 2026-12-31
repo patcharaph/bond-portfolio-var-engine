@@ -45,10 +45,12 @@ Options: `--date`, `--confidence` (0.99), `--horizon` in trading days (1), `--wi
 
 ### Inputs
 
-**Portfolio** CSV: `name,coupon,maturity,face`, with the coupon in percent. A negative face is
+**Portfolio** CSV: `name,coupon,maturity,face`, with the coupon in percent and the maturity as
+YYYY-MM-DD. A negative face is
 a short position. An optional `rating` column (AAA, AA, A, BBB, BB, B, CCC) marks corporate
 bonds; blank means Treasury. An optional `issuer` column links bonds of one company, which then
-default together. Both sample portfolios are made up for illustration.
+default together. Both sample portfolios are made up for illustration. Keep your own holdings in
+`private/`, which git ignores.
 
 **Market data** is refreshed with one command, with no API key:
 

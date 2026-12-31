@@ -50,19 +50,33 @@ class CashFlows:
 
 
 def load_portfolio(path) -> pd.DataFrame:
-    """CSV columns: name, coupon (percent), maturity, face (negative = short).
+    """CSV columns: name, coupon (percent), maturity (YYYY-MM-DD), face (negative = short).
 
     An optional rating column marks corporate bonds; blank means Treasury. An
     optional issuer column links bonds that default together; blank means the
     bond has its own issuer.
     """
-    holdings = pd.read_csv(path, parse_dates=["maturity"])
+    # Only empty cells count as blank: a rating of "N/A" must not pass for a Treasury.
+    holdings = pd.read_csv(path, dtype=str, keep_default_na=False, na_values=[""])
+    holdings = holdings.dropna(how="all")
     columns = ["name", "coupon", "maturity", "face"]
     missing = set(columns) - set(holdings.columns)
     if missing:
         raise ValueError(f"portfolio is missing columns: {sorted(missing)}")
     if holdings.empty or holdings[columns].isna().any().any():
         raise ValueError("portfolio is empty or has blank values")
+    # Spreadsheets often save dates like 05/06/2030, which could be May or June.
+    dates = pd.to_datetime(holdings["maturity"], format="%Y-%m-%d", errors="coerce")
+    if dates.isna().any():
+        bad = holdings["maturity"][dates.isna()].iloc[0]
+        raise ValueError(f"maturity {bad!r} is not a date written as YYYY-MM-DD")
+    holdings["maturity"] = dates
+    for column in ("coupon", "face"):
+        numbers = pd.to_numeric(holdings[column], errors="coerce")
+        if numbers.isna().any():
+            bad = holdings[column][numbers.isna()].iloc[0]
+            raise ValueError(f"{column} {bad!r} is not a plain number (no commas or % signs)")
+        holdings[column] = numbers
     ratings = holdings["rating"].fillna("") if "rating" in holdings else ""
     issuers = holdings["issuer"].fillna(holdings["name"]) if "issuer" in holdings else holdings["name"]
     holdings = holdings[columns].assign(rating=ratings, issuer=issuers)

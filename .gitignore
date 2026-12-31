@@ -9,3 +9,5 @@ dist/
 data/ice_bofa_oas.csv
 # Reports can contain figures derived from them.
 reports/
+# Your own holdings.
+private/
