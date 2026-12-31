@@ -1,6 +1,7 @@
 """Command line report: positions, sensitivities, VaR/ES, optional stress tests and backtest."""
 
 import argparse
+import sys
 
 import numpy as np
 import pandas as pd
@@ -11,11 +12,18 @@ from .curve import RATINGS, TENORS, bootstrap, load_par_yields, load_spreads
 from .portfolio import load_portfolio, portfolio_cashflows, position_report
 from .report import report_data, write_report
 from .stress import load_scenarios, stress_test
+from .update import main as update
 from .var import METHODS, estimate
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="bond-var", description=__doc__)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["update"]:
+        return update(argv[1:])
+    parser = argparse.ArgumentParser(
+        prog="bond-var", description=__doc__,
+        epilog="Run 'bond-var update' to refresh the market data files from FRED.",
+    )
     parser.add_argument("--portfolio", required=True, help="holdings CSV")
     parser.add_argument("--yields", required=True, help="FRED par yield CSV")
     parser.add_argument("--spreads", help="FRED credit spread CSV, needed for rated bonds")

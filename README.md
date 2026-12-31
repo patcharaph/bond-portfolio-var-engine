@@ -27,7 +27,7 @@ bond-var --portfolio data/sample_portfolio.csv --yields data/treasury_par_yields
 pytest
 ```
 
-With corporate bonds (download the spreads first, see Inputs):
+With corporate bonds (run `bond-var update` first to download the spreads):
 
 ```
 bond-var --portfolio data/sample_corporate_portfolio.csv --yields data/treasury_par_yields.csv \
@@ -47,22 +47,23 @@ Options: `--date`, `--confidence` (0.99), `--horizon` in trading days (1), `--wi
 a short position. An optional `rating` column (AAA, AA, A, BBB, BB, B, CCC) marks corporate
 bonds; blank means Treasury. Both sample portfolios are made up for illustration.
 
-**Yields** CSV: Treasury constant maturity par yields from FRED. The sample runs from 2021 to
-2026-12-29. To refresh it (no API key needed):
+**Market data** is refreshed with one command, with no API key:
 
 ```
-curl -o data/treasury_par_yields.csv "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS3MO,DGS6MO,DGS1,DGS2,DGS3,DGS5,DGS7,DGS10,DGS20,DGS30"
+bond-var update
 ```
+
+It downloads the latest yields and spreads from FRED and merges them into the files in `data/`.
+New days and revisions are added, and existing days are never dropped. That matters for spreads:
+FRED only serves the latest three years, so your file is the only copy of anything older. Use
+`--no-spreads` for Treasury yields only.
+
+**Yields** CSV: Treasury constant maturity par yields from FRED. The included file starts in 2021.
 
 **Credit spreads** CSV, only needed for rated bonds: ICE BofA option-adjusted spread indices by
 rating, from FRED. ICE does not allow redistribution, so the file is not included and is ignored
-by git. Download your own copy, and do not commit it:
-
-```
-curl -o data/ice_bofa_oas.csv "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLC0A1CAAA,BAMLC0A2CAA,BAMLC0A3CA,BAMLC0A4CBBB,BAMLH0A1HYBB,BAMLH0A2HYB,BAMLH0A3HYC"
-```
-
-FRED only provides the latest three years, so use a window of about 250 days when backtesting.
+by git. `bond-var update` downloads your own copy; do not commit it. With only about three years
+of history, use a window of about 250 days when backtesting.
 
 **Stress scenarios** CSV, optional: one row per scenario with a shock in basis points for each
 tenor and rating. Edit `data/stress_scenarios.csv` to change or add scenarios. The Fed 2026 rows

@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from bond_var.attribution import contributions, position_risk, position_stress
+from bond_var import update
 from bond_var.backtest import christoffersen, kupiec, mcneil_frey, rolling_backtest
 from bond_var.cli import main
 from bond_var.curve import (
@@ -29,7 +30,8 @@ FLAT = np.full(len(TENORS), 0.04)
 
 @pytest.fixture(scope="module")
 def par():
-    return load_par_yields(DATA / "treasury_par_yields.csv")
+    # Pinned, so that refreshing the data cannot change or break the tests.
+    return load_par_yields(DATA / "treasury_par_yields.csv").loc[:"2026-12-29"]
 
 
 @pytest.fixture(scope="module")
@@ -323,6 +325,49 @@ def test_position_stress_adds_up(mixed):
     assert (table.loc["Note 5Y", ["Fed 2026 credit"]] == 0).all()
 
 
+def _fred(rows, series=FRED_SPREADS):
+    """FRED-style CSV with the same value for every series on each date."""
+    lines = [",".join(["observation_date", *series])]
+    lines += [",".join([date] + [str(value)] * len(series)) for date, value in rows.items()]
+    return "\n".join(lines) + "\n"
+
+
+def test_update_adds_days_and_revisions_but_keeps_old_history(tmp_path, monkeypatch):
+    path = tmp_path / "s.csv"
+    path.write_text(_fred({"2024-01-02": 1.0, "2024-01-03": 1.1, "2024-01-04": 1.2}))
+    # FRED no longer has 2 January, has blanked the 3rd, revised the 4th and added the 5th.
+    latest = _fred({"2024-01-03": "", "2024-01-04": 1.25, "2024-01-05": 1.3})
+    monkeypatch.setattr(update, "download", lambda series: latest)
+    message = update.update_file(path, FRED_SPREADS)
+    assert message.startswith("new days: 1, revised values: 7, now 2024-01-02 to 2024-01-05")
+    assert path.read_text() == _fred(
+        {"2024-01-02": 1.0, "2024-01-03": 1.1, "2024-01-04": 1.25, "2024-01-05": 1.3})
+    assert update.update_file(path, FRED_SPREADS).startswith("new days: 0, revised values: 0")
+    assert list(tmp_path.iterdir()) == [path]  # no temporary file left behind
+
+
+def test_update_warns_about_a_gap(tmp_path, monkeypatch):
+    path = tmp_path / "s.csv"
+    path.write_text(_fred({"2020-01-02": 1.0}))
+    monkeypatch.setattr(update, "download", lambda series: _fred({"2024-01-02": 1.0}))
+    assert "Warning: gap before 2024-01-02" in update.update_file(path, FRED_SPREADS)
+
+
+@pytest.mark.parametrize("bad", ["<html>Service unavailable</html>", "", _fred({}),
+                                 "observation_date,DGS10\n2024-01-02,4\n"])
+def test_update_leaves_the_file_alone_when_the_download_is_bad(bad, tmp_path, monkeypatch, capsys):
+    yields, spreads = tmp_path / "y.csv", tmp_path / "s.csv"
+    yields.write_text(_fred({"2024-01-02": 4.0}, FRED_TENORS))
+    before = _fred({"2024-01-02": 1.0})
+    spreads.write_text(before)
+    good = _fred({"2024-01-02": 4.0, "2024-01-03": 4.1}, FRED_TENORS)
+    monkeypatch.setattr(update, "download", lambda s: good if s is FRED_TENORS else bad)
+    with pytest.raises(SystemExit):
+        main(["update", "--yields", str(yields), "--spreads", str(spreads)])
+    assert spreads.read_text() == before and "not updated" in capsys.readouterr().out
+    assert len(load_par_yields(yields)) == 2  # the other file is still refreshed
+
+
 def _report(tmp_path, portfolio, *options):
     path = tmp_path / "new folder" / "report.html"
     main(["--portfolio", str(portfolio), "--yields", str(DATA / "treasury_par_yields.csv"),
@@ -392,6 +437,6 @@ def test_scenario_file_is_validated(tmp_path):
 
 def test_cli_report(capsys):
     main(["--portfolio", str(DATA / "sample_portfolio.csv"),
-          "--yields", str(DATA / "treasury_par_yields.csv")])
+          "--yields", str(DATA / "treasury_par_yields.csv"), "--date", "2026-12-29"])
     out = capsys.readouterr().out
     assert all(word in out for word in ["Key-rate DV01", "historical", "monte_carlo", "Bond 30Y"])
