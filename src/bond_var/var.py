@@ -11,7 +11,8 @@ from scipy.stats import norm
 
 from .portfolio import BP, CashFlows
 
-METHODS = ("historical", "parametric", "monte_carlo")
+METHODS = ("historical", "parametric", "ewma", "monte_carlo")
+EWMA_DECAY = 0.94  # RiskMetrics daily decay
 
 
 class Risk(NamedTuple):
@@ -40,8 +41,12 @@ def estimate(
     if method == "historical":
         return _tail(flows.value(zeros + scale * changes) - flows.value(zeros), confidence)
 
-    cov = changes.T @ changes / len(changes)  # daily drift is assumed to be zero
-    if method == "parametric":
+    # Daily drift is assumed to be zero. EWMA is parametric VaR with recent days weighted more.
+    weights = np.ones(len(changes))
+    if method == "ewma":
+        weights = EWMA_DECAY ** np.arange(len(changes))[::-1]
+    cov = (changes.T * (weights / weights.sum())) @ changes
+    if method in ("parametric", "ewma"):
         delta = flows.key_rate_dv01(zeros) / BP
         sigma = scale * np.sqrt(delta @ cov @ delta)
         z = norm.ppf(confidence)

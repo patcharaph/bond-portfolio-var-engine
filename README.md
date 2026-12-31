@@ -8,7 +8,7 @@ independent educational project, not a production risk model. It has two separat
 | Purpose | Main engine | Teaching and checking against Excel |
 | Data | Real US Treasury yields from FRED | Synthetic yields and holdings (THB) |
 | Bonds | Semiannual coupons, any maturity | Annual coupons, 1Y/2Y/3Y, valued on a coupon date |
-| VaR methods | Historical, parametric, Monte Carlo | Historical: full repricing and key-rate DV01 |
+| VaR methods | Historical, parametric, EWMA, Monte Carlo | Historical: full repricing and key-rate DV01 |
 | Backtest | Kupiec and Christoffersen | None |
 
 Their results are not directly comparable: the data, compounding, and quantile and ES
@@ -44,6 +44,8 @@ curl -o data/treasury_par_yields.csv "https://fred.stlouisfed.org/graph/fredgrap
   continuously compounded and linear between tenors.
 - **Historical:** replays the window's daily zero rate changes with full revaluation.
 - **Parametric:** delta-normal on key-rate DV01s, so it ignores convexity.
+- **EWMA:** parametric VaR with exponentially weighted covariance (daily decay 0.94), so it reacts
+  faster to changes in volatility.
 - **Monte Carlo:** multivariate normal shocks with full revaluation.
 - **Backtest:** rolling one-day VaR with Kupiec (breach rate) and Christoffersen
   (breach independence) tests.
@@ -97,5 +99,4 @@ against Excel within 0.02 THB, plus edge cases. The page has also been checked i
 
 ## Next steps
 
-1. EWMA covariance for parametric VaR.
-2. Corporate bond spread curves and spread risk.
+- Corporate bond spread curves and spread risk.

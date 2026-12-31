@@ -104,6 +104,20 @@ def test_parametric_var_closed_form():
     assert risk.es == pytest.approx(2.665214 * sigma)
 
 
+def test_ewma_weights_recent_days_by_decay():
+    bond = CashFlows(np.array([10.0]), np.array([100.0]))
+    moves = np.array([3e-3, -1e-3, 2e-3])  # oldest first
+    risk = estimate("ewma", bond, FLAT, np.outer(moves, np.ones(len(TENORS))), 0.99)
+    variance = (0.94**2 * 9e-6 + 0.94 * 1e-6 + 4e-6) / (0.94**2 + 0.94 + 1)
+    assert risk.var == pytest.approx(2.326348 * bond.value(FLAT) * 10 * np.sqrt(variance))
+
+
+def test_ewma_equals_parametric_when_volatility_is_constant(flows, zeros):
+    changes = np.outer(np.tile([1e-3, -1e-3], 50), np.ones(len(TENORS)))
+    args = (flows, zeros.iloc[-1], changes)
+    np.testing.assert_allclose(estimate("ewma", *args), estimate("parametric", *args))
+
+
 def test_monte_carlo_agrees_with_parametric_for_small_moves(flows, zeros):
     args = (flows, zeros.iloc[-1], zeros.diff().iloc[-500:] / 100)
     simulated = estimate("monte_carlo", *args, n_sims=200_000)
