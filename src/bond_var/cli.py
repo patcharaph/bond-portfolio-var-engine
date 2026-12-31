@@ -1,4 +1,4 @@
-"""Command line report: positions, sensitivities, VaR/ES and optional backtest."""
+"""Command line report: positions, sensitivities, VaR/ES, optional stress tests and backtest."""
 
 import argparse
 
@@ -8,6 +8,7 @@ import pandas as pd
 from .backtest import christoffersen, kupiec, mcneil_frey, rolling_backtest
 from .curve import RATINGS, TENORS, bootstrap, load_par_yields, load_spreads
 from .portfolio import load_portfolio, portfolio_cashflows, position_report
+from .stress import load_scenarios, stress_test
 from .var import METHODS, estimate
 
 
@@ -16,6 +17,7 @@ def main(argv=None):
     parser.add_argument("--portfolio", required=True, help="holdings CSV")
     parser.add_argument("--yields", required=True, help="FRED par yield CSV")
     parser.add_argument("--spreads", help="FRED credit spread CSV, needed for rated bonds")
+    parser.add_argument("--stress", help="stress scenario CSV, shocks in bp")
     parser.add_argument("--date", help="valuation date (default: latest curve)")
     parser.add_argument("--confidence", type=float, default=0.99)
     parser.add_argument("--horizon", type=int, default=1, help="VaR horizon in trading days")
@@ -83,6 +85,12 @@ def run(args):
                 for m in METHODS
             ]
     print(risk.to_string(float_format="{:,.0f}".format))
+
+    if args.stress:
+        stress = stress_test(flows, today, load_scenarios(args.stress))
+        print("\nStress tests")
+        print(stress.to_string(formatters={"% of value": "{:,.2f}".format},
+                               float_format="{:,.0f}".format))
 
     if args.backtest:
         rows = {}

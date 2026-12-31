@@ -1,7 +1,7 @@
 # Bond Portfolio VaR Engine
 
 Value at Risk and expected shortfall for bond portfolios, covering interest rate and credit
-spread risk. An independent educational project, not a production risk model. It has two separate parts:
+spread risk, with stress tests. An independent educational project, not a production risk model. It has two separate parts:
 
 | | Python engine (`src/bond_var`) | Web lab (`index.html`) |
 |---|---|---|
@@ -9,6 +9,7 @@ spread risk. An independent educational project, not a production risk model. It
 | Data | Real US Treasury yields from FRED | Synthetic yields and holdings (THB) |
 | Bonds | US Treasuries and rated corporates, semiannual coupons, any maturity | Annual coupons, 1Y/2Y/3Y, valued on a coupon date |
 | VaR methods | Historical, filtered historical, parametric, EWMA, Monte Carlo | Historical: full repricing and key-rate DV01 |
+| Stress tests | Rates, credit and combined scenarios | None |
 | Backtest | Kupiec, Christoffersen and McNeil-Frey | None |
 
 Their results are not directly comparable: the data, compounding, and quantile and ES
@@ -28,7 +29,8 @@ With corporate bonds (download the spreads first, see Inputs):
 
 ```
 bond-var --portfolio data/sample_corporate_portfolio.csv --yields data/treasury_par_yields.csv \
-  --spreads data/ice_bofa_oas.csv --window 250 --backtest
+  --spreads data/ice_bofa_oas.csv --window 250 --backtest \
+  --stress data/stress_scenarios.csv
 ```
 
 Options: `--date`, `--confidence` (0.99), `--horizon` in trading days (1), `--window` (500).
@@ -56,6 +58,14 @@ curl -o data/ice_bofa_oas.csv "https://fred.stlouisfed.org/graph/fredgraph.csv?i
 
 FRED only provides the latest three years, so use a window of about 250 days when backtesting.
 
+**Stress scenarios** CSV, optional: one row per scenario with a shock in basis points for each
+tenor and rating. Edit `data/stress_scenarios.csv` to change or add scenarios. The Fed 2026 rows
+come from the Federal Reserve's final 2026 severely adverse
+[global market shock](https://www.federalreserve.gov/supervisionreg/files/2026_Final_Severely_Adverse_Market_Shock_simplified-shocks.xlsx)
+(US government yields, and advanced economy corporate bond spreads; its non-defaulted "below B"
+shock is used for CCC). The half-size, parallel, steeper and flatter rows are simple choices, not
+published scenarios.
+
 ### Method
 
 - **Curve:** zero rates at 10 key tenors, solved so that par bonds reprice exactly. Rates are
@@ -70,6 +80,8 @@ FRED only provides the latest three years, so use a window of about 250 days whe
 - **EWMA:** parametric VaR with exponentially weighted covariance (daily decay 0.94), so it reacts
   faster to changes in volatility.
 - **Monte Carlo:** multivariate normal shocks with full revaluation.
+- **Stress tests:** full revaluation under each scenario's instant shocks, with the rate and
+  spread parts also shown on their own.
 - **Backtest:** rolling one-day VaR and ES. Kupiec tests the breach rate, Christoffersen tests
   breach independence, and McNeil-Frey tests whether losses on breach days exceed ES on average
   (one-sided, studentised bootstrap).
@@ -81,6 +93,7 @@ FRED only provides the latest three years, so use a window of about 250 days whe
 - Bonds are priced off the fitted curve and rating spread, not from market quotes. Embedded
   options are ignored, and quoted spreads are applied as continuously compounded.
 - Spread shocks are the same at every maturity within a rating.
+- Stress shocks have no probability or time horizon attached, and exclude losses from default.
 - P&L is an instantaneous rate move, excluding carry and roll-down.
 - Horizons over one day scale rate moves by the square root of time.
 - Settlement is same-day, and payments falling on weekends are not moved.

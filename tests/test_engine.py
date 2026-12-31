@@ -17,6 +17,7 @@ from bond_var.curve import (
     load_spreads,
 )
 from bond_var.portfolio import CashFlows, bond_cashflows, load_portfolio, portfolio_cashflows
+from bond_var.stress import SHOCK_COLUMNS, load_scenarios, stress_test
 from bond_var.var import estimate
 
 DATA = Path(__file__).parents[1] / "data"
@@ -270,9 +271,42 @@ def test_filtered_handles_factors_that_never_move(mixed):
 
 def test_cli_report_with_spreads(capsys, spread_csv):
     main(["--portfolio", str(DATA / "sample_corporate_portfolio.csv"),
-          "--yields", str(DATA / "treasury_par_yields.csv"), "--spreads", str(spread_csv)])
+          "--yields", str(DATA / "treasury_par_yields.csv"), "--spreads", str(spread_csv),
+          "--stress", str(DATA / "stress_scenarios.csv")])
     out = capsys.readouterr().out
-    assert all(word in out for word in ["Spread DV01", "VaR spreads only", "Corp BB 5Y"])
+    assert all(word in out for word in ["Spread DV01", "VaR spreads only", "Corp BB 5Y",
+                                    "Fed 2026 rates and credit"])
+
+
+def test_stress_closed_form():
+    bbb = np.array([[rating == "BBB" for rating in RATINGS]], dtype=float)
+    bond = CashFlows(np.array([5.0]), np.array([100.0]), bbb)
+    factors = np.r_[FLAT, np.full(len(RATINGS), 0.02)]
+    shocks = pd.DataFrame(0.0, index=["x"], columns=SHOCK_COLUMNS)
+    shocks[["5Y", "BBB", "BB"]] = [100.0, 300.0, 900.0]  # BB must not matter
+    base = 100 * np.exp(-0.3)
+    result = stress_test(bond, factors, shocks).loc["x"]
+    assert result["P&L"] == pytest.approx(base * (np.exp(-0.2) - 1))
+    assert result["% of value"] == pytest.approx((np.exp(-0.2) - 1) * 100)
+    assert result["rates only"] == pytest.approx(base * (np.exp(-0.05) - 1))
+    assert result["spreads only"] == pytest.approx(base * (np.exp(-0.15) - 1))
+
+
+def test_stress_scenarios_on_treasuries(flows, zeros):
+    result = stress_test(flows, zeros.iloc[-1], load_scenarios(DATA / "stress_scenarios.csv"))
+    assert (result.loc["credit", "P&L"] == 0).all()
+    up, down = (result.loc[("rates", f"Yields {s}100bp"), "P&L"] for s in "+-")
+    assert up < 0 < down and down > -up  # convexity
+
+
+def test_scenario_file_is_validated(tmp_path):
+    table = pd.read_csv(DATA / "stress_scenarios.csv")
+    table.rename(columns={"BBB": "Baa"}).to_csv(tmp_path / "s.csv", index=False)
+    with pytest.raises(ValueError, match="BBB.*Baa"):
+        load_scenarios(tmp_path / "s.csv")
+    table["BBB"] = np.nan
+    table.to_csv(tmp_path / "s.csv", index=False)
+    assert (load_scenarios(tmp_path / "s.csv")["BBB"] == 0).all()
 
 
 def test_cli_report(capsys):
