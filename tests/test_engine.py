@@ -1,3 +1,5 @@
+import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -319,6 +321,42 @@ def test_position_stress_adds_up(mixed):
     total = stress_test(flows, factors.iloc[-1], scenarios)["P&L"]
     np.testing.assert_allclose(table.iloc[:-1].sum(), total)
     assert (table.loc["Note 5Y", ["Fed 2026 credit"]] == 0).all()
+
+
+def _report(tmp_path, portfolio, *options):
+    path = tmp_path / "new folder" / "report.html"
+    main(["--portfolio", str(portfolio), "--yields", str(DATA / "treasury_par_yields.csv"),
+          "--date", "2024-06-28", "--window", "800", "--html", str(path), *options])
+    page = path.read_text(encoding="utf-8")
+    return page, json.loads(re.search(r'<script id="data"[^>]*>(.*?)</script>', page, re.S)[1])
+
+
+def test_html_report_matches_the_engine(tmp_path, zeros):
+    portfolio = DATA / "sample_portfolio.csv"
+    page, data = _report(tmp_path, portfolio, "--stress", str(DATA / "stress_scenarios.csv"))
+    known = zeros.loc[:"2024-06-28"]
+    flows = portfolio_cashflows(load_portfolio(portfolio), known.index[-1])
+    args = (flows, known.iloc[-1], known.diff().iloc[-800:])
+    for method in METHODS:
+        risk = estimate(method, *args)
+        assert data["risk"][method] == pytest.approx({"var": risk.var, "es": risk.es})
+        assert sum(p["es"] for p in data["contributions"][method]) == pytest.approx(risk.es)
+        backtest = data["backtest"][method]
+        breaches = sum(p < -v for p, v in zip(backtest["pnl"], backtest["var"]))
+        assert backtest["stats"]["breaches"] == breaches
+    for scenario in data["stress"]:
+        assert sum(scenario["positions"]) == pytest.approx(scenario["pnl"])
+    assert not data["uses_ice_data"] and data["spread_dv01"] is None
+    assert not re.search(r'(src|href)="?http', page)  # works offline
+
+
+def test_html_report_escapes_names_from_the_portfolio(tmp_path):
+    name = "</script><script>alert(1)</script>"
+    portfolio = tmp_path / "p.csv"
+    portfolio.write_text(f"name,coupon,maturity,face\n{name},4,2030-05-15,1000000\n")
+    page, data = _report(tmp_path, portfolio)
+    assert name not in page and data["holdings"][0]["name"] == name
+    assert data["stress"] is None
 
 
 def test_stress_closed_form():

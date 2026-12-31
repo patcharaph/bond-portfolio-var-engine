@@ -35,6 +35,10 @@ bond-var --portfolio data/sample_corporate_portfolio.csv --yields data/treasury_
   --stress data/stress_scenarios.csv --by-position
 ```
 
+Add `--html reports/report.html` to any of these for a charted report in a single file that works
+offline. It also runs the backtest. **Do not publish a report made with `--spreads`:** it contains
+figures derived from ICE data. Git ignores the `reports/` folder.
+
 Options: `--date`, `--confidence` (0.99), `--horizon` in trading days (1), `--window` (500).
 
 ### Inputs
